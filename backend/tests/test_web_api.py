@@ -50,6 +50,7 @@ def test_real_paper_and_evidence_serialization(web):
     assert p['title'] == 'Real saved paper' and p['included'] and p['landing_page_url'] is None
     evidence = client.get(f'/api/jobs/{job_id}/evidence').json()[0]
     assert evidence['chunks'][0]['text'] == 'Exact source' and evidence['chunks'][0]['page'] == 2
+    assert evidence['chunk_count'] == 1
 
 
 def test_discovery_failure_does_not_expose_secrets_or_partial_results(web):

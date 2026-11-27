@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {threadState, sourceForClaim} from './thread-state.js';
+import {DONE_STATES, runNotice, stateLabel, threadState, sourceForClaim} from './thread-state.js';
 
 test('next action follows saved state without running work', () => {
   assert.equal(threadState(null).action.kind, 'start');
@@ -97,4 +97,45 @@ test('authoritative Agent 2 failures remain visible and are not represented as a
   assert.equal(state.states.gaps,'failed');
   assert.equal(state.active,'gaps');
   assert.equal(state.action.reason,reason);
+});
+
+const stage=(status, detail='Recorded reason.', measure='0 of 2 analyzed papers')=>({status, processing:'finished', measure, detail});
+const workflowWith=(gaps, findings=stage('found'))=>({analysis_paper_ids:['a','b'],supported_paper_count:1,provisional_gap_count:0,
+  stages:{preparation:stage('completed'),evidence:stage('completed'),findings,gaps}});
+const bundleFor=(workflow)=>({details:{workflow,searches:[{failed:false}],runs:[]},papers:[{id:'a',analysis_selected:true},{id:'b',analysis_selected:true}],claims:[{paper_id:'a'}]});
+
+test('backend stage status is rendered unchanged for every gap outcome', () => {
+  for (const status of ['not_eligible','failed','abstained','gap_found','no_gap','not_run']) {
+    assert.equal(threadState(bundleFor(workflowWith(stage(status)))).states.gaps, status);
+  }
+  assert.equal(threadState(bundleFor(workflowWith(stage('running')))).states.gaps, 'in_progress');
+});
+
+test('failure, ineligibility and abstention are never labelled as no gap or completed', () => {
+  for (const status of ['not_eligible','failed','abstained','not_run','running']) {
+    assert.notEqual(stateLabel(status), stateLabel('no_gap'));
+    assert.ok(!DONE_STATES.includes(status));
+  }
+  assert.equal(stateLabel('gap_found'),'Provisional gap found');
+  assert.equal(stateLabel('not_eligible'),'Not eligible');
+  assert.equal(stateLabel('abstained'),'Abstained');
+  assert.ok(DONE_STATES.includes('gap_found') && DONE_STATES.includes('found'));
+});
+
+test('findings failure and abstention come from the backend, not frontend guesses', () => {
+  const failed=threadState(bundleFor(workflowWith(stage('not_eligible'), stage('failed'))));
+  assert.equal(failed.states.findings,'failed'); assert.equal(failed.states.gaps,'not_eligible');
+  const abstained=threadState(bundleFor(workflowWith(stage('not_eligible'), stage('abstained'))));
+  assert.equal(abstained.states.findings,'abstained');
+});
+
+test('no stage label claims sufficient coverage', () => {
+  for (const state of ['finished_sufficient','finished_limited','completed','found','gap_found']) {
+    assert.doesNotMatch(stateLabel(state), /sufficient/i);
+  }
+});
+
+test('run notice reflects the server outcome', () => {
+  assert.equal(runNotice({status:'blocked',limitation:'Paper discovery is unavailable; retry this job later.'}),'Paper discovery is unavailable; retry this job later.');
+  assert.doesNotMatch(runNotice({status:'complete'}), /finished/i);
 });

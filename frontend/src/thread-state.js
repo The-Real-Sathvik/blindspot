@@ -11,6 +11,8 @@ export function threadState(bundle, {busy = '', failures = {}, needsRefresh = fa
   const stageState = (stage) => {
     const current = workflow?.stages?.[stage];
     if (!current) return null;
+    // The backend status is authoritative: running, failed, not_eligible, abstained, gap_found, ...
+    if (current.status) return current.status === 'running' ? 'in_progress' : current.status;
     if (current.processing === 'finished') return `finished_${current.coverage || 'limited'}`;
     return ({running:'in_progress',pending:'not_started',failed:'failed',blocked:'blocked'})[current.processing] || null;
   };
@@ -61,6 +63,28 @@ export function threadState(bundle, {busy = '', failures = {}, needsRefresh = fa
   else if (!gaps.length) { active='gaps'; action={kind:'review_claims',label:'Review research-gap status',reason:workflow?.stages?.gaps?.detail || 'No provisional gap is saved.'}; }
   else { active='findings'; action={kind:'review_claims',label:'Review saved findings',reason:'Source quotations and automated semantic assessments remain separate.'}; }
   return {active, action, states, shortlist, analysis, eligible, alternatives, chunks, usable, supportedPapers};
+}
+
+// Stage outcomes that count as completed (✓). Not eligible, abstained and
+// failed are distinct outcomes and never shown as "no gap".
+export const DONE_STATES = ['completed', 'completed_with_alternatives', 'found', 'gap_found'];
+
+const STATE_LABELS = {
+  running:'Running', in_progress:'Running', not_run:'Not run', not_started:'Not started', not_eligible:'Not eligible',
+  no_usable_full_text:'No usable full text', completed:'Complete', found:'Findings saved', abstained:'Abstained',
+  failed:'Failed', gap_found:'Provisional gap found', no_gap:'Completed · no gap saved',
+  // Legacy frontend-derived states (responses without a backend status).
+  completed_with_alternatives:'Finished · Recovered sources used', finished_limited:'Finished', finished_sufficient:'Finished',
+  partial:'Partially complete', blocked:'Blocked', insufficient_evidence:'Limited evidence',
+};
+
+export function stateLabel(state) {
+  return STATE_LABELS[state] || 'Pending';
+}
+
+export function runNotice(run) {
+  if (run?.status === 'blocked') return run.limitation || 'Automatic research could not continue. Saved work was preserved.';
+  return 'Automatic research run ended. Each stage below shows its recorded status and reason.';
 }
 
 export function sourceForClaim(claim, docs) {

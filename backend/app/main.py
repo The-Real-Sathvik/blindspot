@@ -114,7 +114,11 @@ def create_app(session_factory=None, discovery_factory=None, fulltext_downloader
         return {**job_json(job), "paper_count": len(papers), "shortlist_count": sum(p.included is True for p in papers),
                 "analysis_paper_ids": evidence_paper_ids, "workflow": workflow, "searches": [{"source": r.source_name, "query": r.query_text, "retrieved": r.retrieved_count, "failed": bool(r.error_info)} for r in searches],
                 "runs": [{"role": val(r.agent_role), "status": val(r.status), "outcome": r.model_config.get("agent_outcome", val(r.outcome_status)), "error_category": r.error_category} for r in runs], "warnings": ([job.error_info] if job.error_info else []),
-                "stages": [{"name": "Research topic", "state": "complete"}, {"name": "Paper discovery & full-text preparation", "state": workflow["stages"]["preparation"]["processing"], "detail": workflow["stages"]["preparation"]["detail"]}, {"name": "Evidence", "state": workflow["stages"]["evidence"]["processing"], "detail": workflow["stages"]["evidence"]["detail"]}, {"name": "Findings", "state": workflow["stages"]["findings"]["processing"], "detail": workflow["stages"]["findings"]["detail"]}, {"name": "Research gaps", "state": workflow["stages"]["gaps"]["processing"], "detail": workflow["stages"]["gaps"]["detail"]}]}
+                "stages": [{"name": "Research topic", "state": "complete"}] + [
+                    {"name": name, "state": workflow["stages"][key]["processing"], "status": workflow["stages"][key]["status"],
+                     "measure": workflow["stages"][key]["measure"], "detail": workflow["stages"][key]["detail"]}
+                    for name, key in (("Paper discovery & full-text preparation", "preparation"), ("Evidence", "evidence"),
+                                      ("Findings", "findings"), ("Research gaps", "gaps"))]}
 
     @app.post("/api/jobs/{job_id}/run", dependencies=[Depends(require_local_request)])
     def run_autonomous_job(job_id: str, body: AutonomousRunRequest, session: Session = Depends(db)):
@@ -240,7 +244,7 @@ def create_app(session_factory=None, discovery_factory=None, fulltext_downloader
             if d.source_url != 'user-upload:unverified': return True
             try: return d.content_hash not in heldout_hashes and assess_upload_identity(d)['status'] == 'human_confirmed'
             except Exception: return False
-        return [{"id": d.id, "paper_id": d.paper_id, "paper_title": d.paper.title, "status": val(d.status), "origin": 'user_upload_unverified' if d.source_url == 'user-upload:unverified' else 'source_metadata', "has_local_file": bool(safe_local_file(d)), "claims_available": excluded is not None and d.id not in excluded and upload_ready(d) and d.document_type == 'pdf' and d.status == DocumentStatus.AVAILABLE and bool(safe_local_file(d)), "chunks": [{"id": c.id, "page": c.page_number, "text": c.text, "start_offset": c.start_offset, "end_offset": c.end_offset} for c in sorted(d.evidence_chunks, key=lambda x: x.chunk_index)[:100]]} for d in docs]
+        return [{"id": d.id, "paper_id": d.paper_id, "paper_title": d.paper.title, "status": val(d.status), "origin": 'user_upload_unverified' if d.source_url == 'user-upload:unverified' else 'source_metadata', "has_local_file": bool(safe_local_file(d)), "claims_available": excluded is not None and d.id not in excluded and upload_ready(d) and d.document_type == 'pdf' and d.status == DocumentStatus.AVAILABLE and bool(safe_local_file(d)), "chunk_count": len(d.evidence_chunks), "chunks": [{"id": c.id, "page": c.page_number, "text": c.text, "start_offset": c.start_offset, "end_offset": c.end_offset} for c in sorted(d.evidence_chunks, key=lambda x: x.chunk_index)[:100]]} for d in docs]
 
     def job_paper(session, job_id, paper_id):
         job_or_404(session, job_id)

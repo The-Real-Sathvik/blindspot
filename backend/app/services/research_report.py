@@ -65,15 +65,24 @@ def build_research_report(session: Session, job_id: str) -> str:
     ).all()
     automated_gaps = session.scalars(select(AutomatedProvisionalGap).where(
         AutomatedProvisionalGap.research_job_id == job.id).order_by(AutomatedProvisionalGap.created_at, AutomatedProvisionalGap.id)).all()
-    automated_assessments = {item.claim_id: item for item in session.scalars(
+    # Newest first; keep the first (latest) assessment per claim, matching the API projection.
+    automated_assessments = {}
+    for item in session.scalars(
         select(AutomatedSemanticAssessment).join(ExtractedClaim).join(ModelRun, ExtractedClaim.model_run_id == ModelRun.id)
-        .where(ModelRun.research_job_id == job.id).order_by(AutomatedSemanticAssessment.assessed_at.desc())).all()}
+        .where(ModelRun.research_job_id == job.id).order_by(AutomatedSemanticAssessment.assessed_at.desc())).all():
+        automated_assessments.setdefault(item.claim_id, item)
 
     out = ["# Blindspot research report", "", "## Research topic", "", _line(job.topic), "", "## Executive summary", "",
            f"{workflow['candidate_count']} candidates were discovered; {len(workflow['analysis_paper_ids'])} papers with verified page-linked evidence were analyzed.",
            f"{workflow['evidence_chunk_count']} saved evidence passages support {workflow['claim_count']} claims; {workflow['assessment_count']} claims have current automated semantic assessments.",
            f"{workflow['supported_paper_count']} distinct finalized papers have supported automated assessments; {workflow['provisional_gap_count']} provisional gaps were saved.",
-           "", "## Assessment summary", ""]
+           "", "## Workflow status", ""]
+    # The same authoritative status, measure and recorded reason the workspace displays.
+    for name, key in (("Paper discovery & full-text preparation", "preparation"), ("Evidence", "evidence"),
+                      ("Findings", "findings"), ("Research gaps", "gaps")):
+        stage = workflow["stages"][key]
+        out.append(f"- {name}: {stage['label']} — {stage['measure']}. {_line(stage['detail'])}")
+    out.extend(["", "## Assessment summary", ""])
     assessment_statuses = workflow["assessment_statuses"]
     if not workflow["assessment_count"]:
         out.append("No current automated semantic assessments are saved.")
@@ -129,7 +138,8 @@ def build_research_report(session: Session, job_id: str) -> str:
 
     out.extend(["", "## Provisional research gaps", ""])
     if not gaps and not automated_gaps:
-        out.append("No candidate research gaps were saved. " + workflow["stages"]["gaps"]["detail"])
+        gap_stage = workflow["stages"]["gaps"]
+        out.append(f"No candidate research gaps were saved. Gap analysis status: {gap_stage['label']}. {gap_stage['detail']}")
     elif not gaps:
         out.append("No human-reviewed gap candidates are saved; automated candidates below remain provisional.")
     for gap in gaps:
