@@ -126,7 +126,7 @@ def project(session: Session, job_id: str) -> dict:
                 "failed": len(failed_runs) + pre_inference_failures, "failure_categories": failure_categories}
 
     # --- Stage 2: discovery and full-text preparation ------------------------
-    prep_measure = f"{n_selected} of {_plural(candidates, 'candidate')} analyzed"
+    prep_measure = f"{n_selected} of {_plural(candidates, 'discovered paper')} analyzed"
     if candidates == 0:
         preparation = _stage("running" if running else "not_started", "running" if running else "pending",
                              "No candidates discovered", "Paper discovery has not saved any candidates for this job.")
@@ -216,8 +216,36 @@ def project(session: Session, job_id: str) -> dict:
     else:
         gaps_state = _stage("no_gap", "finished", gap_measure, "Agent 2 completed without a saved provisional gap.")
 
+    stages = {"preparation": preparation, "evidence": evidence, "findings": findings, "gaps": gaps_state}
     return {"analysis_paper_ids": selected, "candidate_count": candidates, "unavailable_candidate_count": candidates - n_selected,
+            "outcome": overall_outcome(stages, running),
             "evidence_chunk_count": evidence_chunks, "claim_count": len(claims), "assessment_count": len(latest),
             "assessment_statuses": status_counts, "supported_paper_count": len(supported_papers), "provisional_gap_count": gaps,
             "running": running, "legacy": bool(claims and not semantic_runs),
-            "stages": {"preparation": preparation, "evidence": evidence, "findings": findings, "gaps": gaps_state}}
+            "stages": stages}
+
+
+OUTCOMES = ("running", "gap_found", "abstained", "failed", "not_started", "no_usable_full_text",
+            "not_run", "not_eligible", "no_gap")
+
+
+def overall_outcome(stages: dict, running: bool) -> str:
+    """One job-level outcome derived only from the stage statuses above.
+
+    A failure anywhere outranks ineligibility, and an incomplete (not run)
+    stage outranks ineligibility, so neither is ever reported as a no-gap result.
+    """
+    status = {key: stage["status"] for key, stage in stages.items()}
+    if running:
+        return "running"
+    if status["gaps"] in {"gap_found", "abstained"}:
+        return status["gaps"]
+    if "failed" in status.values():
+        return "failed"
+    if status["preparation"] in {"not_started", "no_usable_full_text"}:
+        return status["preparation"]
+    if "not_run" in status.values():
+        return "not_run"
+    if status["gaps"] == "not_eligible":
+        return "not_eligible"
+    return "no_gap" if status["gaps"] == "no_gap" else "not_run"

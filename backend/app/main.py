@@ -101,7 +101,9 @@ def create_app(session_factory=None, discovery_factory=None, fulltext_downloader
 
     @app.get("/api/jobs")
     def jobs(limit: Annotated[int, Query(ge=1, le=100)] = 25, session: Session = Depends(db)):
-        return [job_json(j) for j in session.scalars(select(ResearchJob).order_by(ResearchJob.created_at.desc(), ResearchJob.id).limit(limit))]
+        # The sidebar outcome comes from the same authoritative projection as the job view.
+        return [{**job_json(j), "outcome": project_job_state(session, j.id)["outcome"]}
+                for j in session.scalars(select(ResearchJob).order_by(ResearchJob.created_at.desc(), ResearchJob.id).limit(limit)).all()]
 
     @app.get("/api/jobs/{job_id}")
     def job_details(job_id: str, session: Session = Depends(db)):
