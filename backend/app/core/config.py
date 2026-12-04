@@ -39,6 +39,21 @@ def load_openalex_settings() -> OpenAlexSettings:
     return OpenAlexSettings(api_key=api_key)
 
 
+EVIDENCE_SELECTION_PAGE_ORDER = "page_order"
+EVIDENCE_SELECTION_RANKED = "ranked"
+
+
+def load_evidence_selection_mode() -> str:
+    """Chunk order for autonomous claim extraction. Off (page order) unless explicitly enabled.
+
+    BLINDSPOT_RANKED_EVIDENCE_SELECTION=true sends chunks in the offline
+    evidence-retrieval ranking instead of page order.
+    """
+    load_dotenv(dotenv_path=ENV_FILE, override=False)
+    enabled = os.getenv("BLINDSPOT_RANKED_EVIDENCE_SELECTION", "").strip().casefold() == "true"
+    return EVIDENCE_SELECTION_RANKED if enabled else EVIDENCE_SELECTION_PAGE_ORDER
+
+
 def load_cloud_inference_settings() -> CloudInferenceSettings:
     """Load cloud keys only after a developer explicitly confirms free-tier use."""
     load_dotenv(dotenv_path=ENV_FILE, override=False)

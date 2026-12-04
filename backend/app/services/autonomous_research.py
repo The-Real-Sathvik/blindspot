@@ -14,6 +14,20 @@ from app.services.document_attempts import job_document_state, perform_attempt
 from app.services.web_claims import ensure_processed_source
 from app.services.automated_semantic_assessment import assess as assess_claim
 from app.services.automated_provisional_gaps import run as run_provisional_gap
+from app.core.config import EVIDENCE_SELECTION_PAGE_ORDER, EVIDENCE_SELECTION_RANKED
+from app.services.evidence_retrieval import RETRIEVAL_VERSION, rank_chunks
+
+
+def ranked_chunk_order(chunks, topic: str) -> list:
+    """Chunks in evidence-retrieval rank order, then any unranked chunks in their original page order.
+
+    Only the order changes: every chunk the page-order path could reach stays
+    reachable, and chunk text, pages and offsets are untouched.
+    """
+    by_id = {chunk.id: chunk for chunk in chunks}
+    ranked = [by_id[item.chunk_id] for item in rank_chunks(chunks, topic)]
+    seen = {chunk.id for chunk in ranked}
+    return ranked + [chunk for chunk in chunks if chunk.id not in seen]
 
 
 @dataclass(frozen=True)
@@ -40,7 +54,10 @@ class AutonomousResearchOrchestrator:
     def __init__(self, discovery_factory, *, downloader_factory=None, claim_runner=None, claim_assignment=None,
                  semantic_assignment=None, gap_assignment=None, shortlist_limit: int = 5,
                  max_claim_papers: int = 3, max_assessment_claims: int = 3, max_gap_runs: int = 2,
-                 max_recovery_papers: int = 3):
+                 max_recovery_papers: int = 3, evidence_selection: str = EVIDENCE_SELECTION_PAGE_ORDER):
+        if evidence_selection not in {EVIDENCE_SELECTION_PAGE_ORDER, EVIDENCE_SELECTION_RANKED}:
+            raise ValueError("Unknown evidence selection mode.")
+        self.evidence_selection = evidence_selection
         self.discovery_factory = discovery_factory
         self.downloader_factory = downloader_factory
         self.claim_runner = claim_runner
@@ -203,6 +220,8 @@ class AutonomousResearchOrchestrator:
                 chunks = session.scalars(select(EvidenceChunk).where(
                     EvidenceChunk.source_document_id == document.id
                 ).order_by(EvidenceChunk.page_number, EvidenceChunk.chunk_index, EvidenceChunk.id)).all()
+                if self.evidence_selection == EVIDENCE_SELECTION_RANKED:
+                    chunks = ranked_chunk_order(chunks, job.topic)
                 result = None
                 for chunk in chunks:
                     try:
@@ -236,6 +255,10 @@ class AutonomousResearchOrchestrator:
                     continue
                 claim_attempted += 1
                 run = session.get(ModelRun, result.model_run_id)
+                if run is not None and not result.reused and "evidence_selection" not in (run.model_config or {}):
+                    # Provenance of how this run's chunk was chosen; a reused run keeps its original record.
+                    run.model_config = {**(run.model_config or {}), "evidence_selection": self.evidence_selection,
+                                        "evidence_selection_version": RETRIEVAL_VERSION if self.evidence_selection == EVIDENCE_SELECTION_RANKED else None}
                 link = session.get(ResearchJobPaper, link.id)
                 if result.outcome == "claims_extracted":
                     claim_accepted += result.accepted_count

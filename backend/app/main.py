@@ -12,7 +12,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, object_session
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
-from app.core.config import ConfigurationError, load_cloud_inference_settings, load_openalex_settings
+from app.core.config import ConfigurationError, load_cloud_inference_settings, load_evidence_selection_mode, load_openalex_settings
 from app.db.session import create_session_factory, create_sqlite_engine
 from app.models.research import (AutomatedProvisionalGap, AutomatedSemanticAssessment, CandidateGap, ClaimEvidence,
     EvidenceChunk, ExtractedClaim, ModelRun, Paper, ResearchJob, ResearchJobPaper, SearchRun, SourceDocument)
@@ -115,7 +115,7 @@ def create_app(session_factory=None, discovery_factory=None, fulltext_downloader
         evidence_paper_ids = workflow["analysis_paper_ids"]
         return {**job_json(job), "paper_count": len(papers), "shortlist_count": sum(p.included is True for p in papers),
                 "analysis_paper_ids": evidence_paper_ids, "workflow": workflow, "searches": [{"source": r.source_name, "query": r.query_text, "retrieved": r.retrieved_count, "failed": bool(r.error_info)} for r in searches],
-                "runs": [{"role": val(r.agent_role), "status": val(r.status), "outcome": r.model_config.get("agent_outcome", val(r.outcome_status)), "error_category": r.error_category} for r in runs], "warnings": ([job.error_info] if job.error_info else []),
+                "runs": [{"role": val(r.agent_role), "status": val(r.status), "outcome": r.model_config.get("agent_outcome", val(r.outcome_status)), "error_category": r.error_category, "evidence_selection": r.model_config.get("evidence_selection")} for r in runs], "warnings": ([job.error_info] if job.error_info else []),
                 "stages": [{"name": "Research topic", "state": "complete"}] + [
                     {"name": name, "state": workflow["stages"][key]["processing"], "status": workflow["stages"][key]["status"],
                      "measure": workflow["stages"][key]["measure"], "detail": workflow["stages"][key]["detail"]}
@@ -173,6 +173,7 @@ def create_app(session_factory=None, discovery_factory=None, fulltext_downloader
                     downloader_factory=fulltext_downloader_factory, claim_runner=runner, claim_assignment=assignment,
                     semantic_assignment=semantic_assignment, gap_assignment=gap_assignment,
                     max_claim_papers=3, max_assessment_claims=3, max_gap_runs=2,
+                    evidence_selection=load_evidence_selection_mode(),
                 )
             with track_run(job.id):
                 result = factory().run(session, job)
