@@ -14,7 +14,7 @@ from app.services.automated_semantic_assessment import eligibility
 from app.services.model_config import AgentModelAssignment
 from app.services.model_runs import ModelRunRecorder
 from app.schemas.research import AgentRole
-from app.services.cloud_inference import CloudInferenceError, CloudResponseError
+from app.services.cloud_inference import CloudConfigurationError, CloudInferenceError, CloudResponseError, cloud_request_size
 from app.services.model_runs import safe_hash
 
 VERSION = "automated-provisional-gap-v2"
@@ -187,9 +187,47 @@ def _resolve_references(response: ProvisionalGapResponse, packet: AutomatedPacke
     ]
 
 
+def fit_packet(packet: AutomatedPacket, assignment: AgentModelAssignment) -> AutomatedPacket:
+    """Keep the Agent 2 request within the provider admission ceiling.
+
+    A packet that already fits is returned unchanged (every V3-sized packet).
+    Otherwise items are taken round-robin across papers, supporting first, so
+    each paper keeps evidence for as long as possible. Only the items actually
+    supplied can be cited, and persistence still revalidates every reference.
+    """
+    try:
+        sized = AgentModelAssignment.model_validate({**assignment.model_dump(), "prompt_template_version": VERSION})
+        size = lambda candidate: cloud_request_size(sized, prompt_for(candidate), ProvisionalGapResponse)
+        ceiling = min(sized.input_tokens, sized.context_tokens - sized.output_tokens)
+        if size(packet) <= ceiling:
+            return packet
+    except CloudConfigurationError:
+        return packet  # non-cloud assignment: no provider admission ceiling applies
+
+    def round_robin(items):
+        by_paper = {}
+        for item in items:
+            by_paper.setdefault(item["paper_id"], []).append(item)
+        queues, ordered = list(by_paper.values()), []
+        while any(queues):
+            for queue in queues:
+                if queue:
+                    ordered.append(queue.pop(0))
+        return ordered
+
+    supporting, counter = [], []
+    for item in round_robin(packet.supporting):
+        if size(AutomatedPacket(tuple(supporting + [item]), ())) <= ceiling:
+            supporting.append(item)
+    for item in round_robin(packet.counterevidence):
+        if size(AutomatedPacket(tuple(supporting), tuple(counter + [item]))) <= ceiling:
+            counter.append(item)
+    return AutomatedPacket(tuple(supporting), tuple(counter))
+
+
 def run(session: Session, *, job_id: str, allowed_chunk_ids: frozenset[str], assignment: AgentModelAssignment, runner):
     """Run the automated-only Agent 2 path. It never reads human reviews."""
-    packet = prepare_packet(session, job_id, allowed_chunk_ids=allowed_chunk_ids)
+    packet = fit_packet(prepare_packet(session, job_id, allowed_chunk_ids=allowed_chunk_ids), assignment)
     if not packet.eligible:
         return None, "insufficient_evidence"
     checkpoint = json.dumps({

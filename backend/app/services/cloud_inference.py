@@ -546,6 +546,12 @@ class CloudInferenceRouter:
                     elif schema.__name__ == 'ProvisionalGapResponse':
                         from app.services.automated_provisional_gaps import parse_gemini_gap_response
                         options['plain_text_parser'] = parse_gemini_gap_response
+                    elif schema.__name__ == 'ClaimExtractionResponseV4':
+                        from app.services.claim_extraction_v4 import parse_gemini_plain_text_response_v4
+                        options['plain_text_parser'] = parse_gemini_plain_text_response_v4
+                    elif schema.__name__ == 'BatchAssessmentResponse':
+                        from app.services.automated_batch_assessment import parse_gemini_batch_assessment_response
+                        options['plain_text_parser'] = parse_gemini_batch_assessment_response
                     else:
                         raise CloudConfigurationError("Gemini plain-text mode is unavailable for this response schema.")
             return client.generate_structured(prompt, schema, **options)

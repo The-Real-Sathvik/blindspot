@@ -12,7 +12,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, object_session
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
-from app.core.config import ConfigurationError, load_cloud_inference_settings, load_evidence_selection_mode, load_openalex_settings
+from app.core.config import ConfigurationError, load_claim_contract, load_cloud_inference_settings, load_evidence_selection_mode, load_openalex_settings
 from app.db.session import create_session_factory, create_sqlite_engine
 from app.models.research import (AutomatedProvisionalGap, AutomatedSemanticAssessment, CandidateGap, ClaimEvidence,
     EvidenceChunk, ExtractedClaim, ModelRun, Paper, ResearchJob, ResearchJobPaper, SearchRun, SourceDocument)
@@ -173,7 +173,7 @@ def create_app(session_factory=None, discovery_factory=None, fulltext_downloader
                     downloader_factory=fulltext_downloader_factory, claim_runner=runner, claim_assignment=assignment,
                     semantic_assignment=semantic_assignment, gap_assignment=gap_assignment,
                     max_claim_papers=3, max_assessment_claims=3, max_gap_runs=2,
-                    evidence_selection=load_evidence_selection_mode(),
+                    evidence_selection=load_evidence_selection_mode(), claim_contract=load_claim_contract(),
                 )
             with track_run(job.id):
                 result = factory().run(session, job)

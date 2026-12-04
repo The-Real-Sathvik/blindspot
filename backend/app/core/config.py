@@ -54,6 +54,21 @@ def load_evidence_selection_mode() -> str:
     return EVIDENCE_SELECTION_RANKED if enabled else EVIDENCE_SELECTION_PAGE_ORDER
 
 
+CLAIM_CONTRACT_V3 = "v3"
+CLAIM_CONTRACT_V4 = "v4"
+
+
+def load_claim_contract() -> str:
+    """Claim/assessment contracts for autonomous runs: v3 (default) or v4 (typed multi-claim + batched assessment).
+
+    BLINDSPOT_CLAIM_CONTRACT=v4 enables Claim Extraction V4 and batched
+    assessment; anything else keeps the existing V3 extraction and V2 assessment.
+    """
+    load_dotenv(dotenv_path=ENV_FILE, override=False)
+    value = os.getenv("BLINDSPOT_CLAIM_CONTRACT", "").strip().casefold()
+    return CLAIM_CONTRACT_V4 if value == CLAIM_CONTRACT_V4 else CLAIM_CONTRACT_V3
+
+
 def load_cloud_inference_settings() -> CloudInferenceSettings:
     """Load cloud keys only after a developer explicitly confirms free-tier use."""
     load_dotenv(dotenv_path=ENV_FILE, override=False)

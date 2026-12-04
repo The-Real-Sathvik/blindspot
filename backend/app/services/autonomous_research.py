@@ -14,7 +14,10 @@ from app.services.document_attempts import job_document_state, perform_attempt
 from app.services.web_claims import ensure_processed_source
 from app.services.automated_semantic_assessment import assess as assess_claim
 from app.services.automated_provisional_gaps import run as run_provisional_gap
-from app.core.config import EVIDENCE_SELECTION_PAGE_ORDER, EVIDENCE_SELECTION_RANKED
+from app.core.config import CLAIM_CONTRACT_V3, CLAIM_CONTRACT_V4, EVIDENCE_SELECTION_PAGE_ORDER, EVIDENCE_SELECTION_RANKED
+from app.models.research import AutomatedSemanticAssessment
+from app.services.automated_batch_assessment import MAX_CLAIMS as BATCH_MAX_CLAIMS, VERSION as BATCH_VERSION, assess_batch
+from app.services.claim_extraction_v4 import run_v4_extraction
 from app.services.evidence_retrieval import RETRIEVAL_VERSION, rank_chunks
 
 
@@ -54,10 +57,14 @@ class AutonomousResearchOrchestrator:
     def __init__(self, discovery_factory, *, downloader_factory=None, claim_runner=None, claim_assignment=None,
                  semantic_assignment=None, gap_assignment=None, shortlist_limit: int = 5,
                  max_claim_papers: int = 3, max_assessment_claims: int = 3, max_gap_runs: int = 2,
-                 max_recovery_papers: int = 3, evidence_selection: str = EVIDENCE_SELECTION_PAGE_ORDER):
+                 max_recovery_papers: int = 3, evidence_selection: str = EVIDENCE_SELECTION_PAGE_ORDER,
+                 claim_contract: str = CLAIM_CONTRACT_V3):
         if evidence_selection not in {EVIDENCE_SELECTION_PAGE_ORDER, EVIDENCE_SELECTION_RANKED}:
             raise ValueError("Unknown evidence selection mode.")
+        if claim_contract not in {CLAIM_CONTRACT_V3, CLAIM_CONTRACT_V4}:
+            raise ValueError("Unknown claim contract.")
         self.evidence_selection = evidence_selection
+        self.claim_contract = claim_contract
         self.discovery_factory = discovery_factory
         self.downloader_factory = downloader_factory
         self.claim_runner = claim_runner
@@ -217,12 +224,33 @@ class AutonomousResearchOrchestrator:
                 ).order_by(SourceDocument.created_at, SourceDocument.id).limit(1))
                 if document is None:
                     continue
-                chunks = session.scalars(select(EvidenceChunk).where(
-                    EvidenceChunk.source_document_id == document.id
-                ).order_by(EvidenceChunk.page_number, EvidenceChunk.chunk_index, EvidenceChunk.id)).all()
-                if self.evidence_selection == EVIDENCE_SELECTION_RANKED:
-                    chunks = ranked_chunk_order(chunks, job.topic)
-                result = None
+                if self.claim_contract == CLAIM_CONTRACT_V4:
+                    # One V4 request per paper over facet-diverse ranked spans.
+                    try:
+                        if session.in_transaction():
+                            session.commit()
+                        result = run_v4_extraction(session, job_id=job.id, document_id=document.id, topic=job.topic,
+                                                   assignment=self.claim_assignment, runner=self.claim_runner,
+                                                   source_guard=ensure_processed_source)
+                    except NoAdmissiblePassage:
+                        session.rollback()
+                        continue
+                    except Exception as error:
+                        session.rollback()
+                        link = session.get(ResearchJobPaper, link.id)
+                        category = "source_validation_failed" if error.__class__.__name__ == "HTTPException" else "local_preflight_failed"
+                        link.error_info = f"[claim-extraction] {category}; no automatic retry was made."
+                        session.commit()
+                        claim_failed += 1
+                        continue
+                    chunks = []  # the V3 per-chunk loop below does not run under V4
+                else:
+                    chunks = session.scalars(select(EvidenceChunk).where(
+                        EvidenceChunk.source_document_id == document.id
+                    ).order_by(EvidenceChunk.page_number, EvidenceChunk.chunk_index, EvidenceChunk.id)).all()
+                    if self.evidence_selection == EVIDENCE_SELECTION_RANKED:
+                        chunks = ranked_chunk_order(chunks, job.topic)
+                    result = None
                 for chunk in chunks:
                     try:
                         # V3 owns its SQLite transaction (BEGIN IMMEDIATE).
@@ -272,13 +300,45 @@ class AutonomousResearchOrchestrator:
                     link.error_info = f"[claim-extraction] {category}; no automatic retry was made."
                 session.commit()
         assessment_attempted = assessment_supported = assessment_failed = 0
-        if self.claim_runner is not None and self.semantic_assignment is not None:
+        if self.claim_runner is not None and self.semantic_assignment is not None and self.claim_contract == CLAIM_CONTRACT_V4:
+            # One batched request per paper (up to 5 claims), at most max_assessment_claims requests.
+            selected_papers = [link.paper_id for link in claim_links]
+            batches = 0
+            for paper_id in selected_papers:
+                if batches >= self.max_assessment_claims:
+                    break
+                claim_ids = session.scalars(select(ExtractedClaim.id).join(ModelRun, ExtractedClaim.model_run_id == ModelRun.id)
+                    .where(ModelRun.research_job_id == job.id, ExtractedClaim.paper_id == paper_id)
+                    .order_by(ExtractedClaim.created_at, ExtractedClaim.id).limit(BATCH_MAX_CLAIMS)).all()
+                if not claim_ids:
+                    continue
+                try:
+                    if session.in_transaction():
+                        session.commit()
+                    batch = assess_batch(session, job_id=job.id, claim_ids=list(claim_ids),
+                                         assignment=self.semantic_assignment, runner=self.claim_runner)
+                    session.commit()
+                    if not batch.reused and batch.model_run_id is not None:
+                        assessment_attempted += 1
+                        batches += 1
+                    assessment_supported += batch.supported
+                    assessment_failed += int(batch.outcome == "failed")
+                except Exception:
+                    session.rollback()
+                    assessment_failed += 1
+        elif self.claim_runner is not None and self.semantic_assignment is not None:
             claims = session.scalars(select(ExtractedClaim).join(ModelRun, ExtractedClaim.model_run_id == ModelRun.id)
                 .join(ResearchJobPaper, ResearchJobPaper.paper_id == ExtractedClaim.paper_id)
                 .where(ModelRun.research_job_id == job.id, ResearchJobPaper.research_job_id == job.id,
                        ResearchJobPaper.analysis_selected.is_(True)).order_by(ExtractedClaim.created_at, ExtractedClaim.id)
                 .limit(self.max_assessment_claims)).all()
             for claim in claims:
+                # A claim already judged by a batched (V4-mode) request is never sent again,
+                # even if the contract setting changed in between. Pure V3 jobs have no such rows.
+                if session.scalar(select(AutomatedSemanticAssessment.id).where(
+                        AutomatedSemanticAssessment.claim_id == claim.id,
+                        AutomatedSemanticAssessment.assessment_version == BATCH_VERSION).limit(1)) is not None:
+                    continue
                 try:
                     if session.in_transaction():
                         session.commit()
@@ -289,8 +349,7 @@ class AutonomousResearchOrchestrator:
                         assessment_attempted += 1
                     if result.outcome == "assessed":
                         # The persistent status, rather than quotation validity, controls Agent 2 eligibility.
-                        from app.models.research import AutomatedSemanticAssessment
-                        row = session.get(AutomatedSemanticAssessment, result.assessment_id) if result.assessment_id else None
+                        row =session.get(AutomatedSemanticAssessment, result.assessment_id) if result.assessment_id else None
                         assessment_supported += int(row is not None and row.assessment_status.value == "supported")
                     else:
                         assessment_failed += 1
