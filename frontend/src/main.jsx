@@ -1,165 +1,145 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {Menu, Plus, RefreshCw, ShieldCheck, X} from 'lucide-react';
-import {request} from './api';
-import {createWorkspace, jobPaths, resolveWorkspace, visibleBundle} from './workflow.js';
-import {runNotice} from './thread-state.js';
+import {ArrowRight, BookOpen, ChevronDown, FileText, Menu, Plus, Search, ShieldCheck, X} from 'lucide-react';
+import {displayAuthors, documentLabel, request} from './api';
+import {ProfileMenu} from './profile-menu.js';
+import {createWorkspace, jobPaths, preferredPaperId, resolveWorkspace, visibleBundle} from './workflow.js';
+import {alternativePreparationSummary, eligibleAlternatives} from './availability.js';
+import {DONE_STATES, STATUS_MISSING_MESSAGE, milestones, parseTimestamp, runNotice, stateLabel, threadState, workflowUsable} from './thread-state.js';
 import {EvidencePanel} from './thread-panel.jsx';
-import {MISSING_LIST_STATUS_MESSAGE, MISSING_STATUS_MESSAGE, formatDateTime, hasKnownOutcome, isDevelopmentJob,
-  isUsableWorkflow, jobDisplayName, outcomeInfo} from './research-summary.js';
-import {defaultStage} from './research-messages.js';
-import {DiscoveredList, FindingCard, FindingsIntro, GapStageBody, JobMeta, PaperCard, ResultSummary, StageCard, StageNote,
-  StatusBadge, TechnicalDetails} from './research-workspace.jsx';
-import './tokens.css';
-import './app.css';
+import {preparationSummary} from './preparation-state.js';
+import {PreparationRow} from './preparation-view.js';
+import './styles.css';
+import './workflow.css';
+import './claim-controls.css';
+import './thread.css';
 
 const WORKSPACE_KEY='blindspot.activeResearchJob';
 
 function App() {
-  const [jobs,setJobs]=useState([]), [jobsState,setJobsState]=useState('loading'), [selected,setSelected]=useState(null), [bundle,setBundle]=useState(null);
-  const [topic,setTopic]=useState(''), [cloudResearchConsent,setCloudResearchConsent]=useState(false), [busy,setBusy]=useState('');
-  const [error,setError]=useState(''), [notice,setNotice]=useState(''), [loadError,setLoadError]=useState('');
-  const [expanded,setExpanded]=useState(null), [panel,setPanel]=useState(null), [sidebarOpen,setSidebarOpen]=useState(false);
-  const [showDevelopment,setShowDevelopment]=useState(false);
+  const [jobs,setJobs]=useState([]), [selected,setSelected]=useState(null), [bundle,setBundle]=useState(null);
+  const [topic,setTopic]=useState(''), [cloudResearchConsent,setCloudResearchConsent]=useState(false), [paperId,setPaperId]=useState(null), [busy,setBusy]=useState('');
+  const [error,setError]=useState(''), [notice,setNotice]=useState(''), [failures,setFailures]=useState({});
+  const [preparation,setPreparation]=useState(null), [needsRefresh,setNeedsRefresh]=useState(false);
+  const [expanded,setExpanded]=useState(null), [panel,setPanel]=useState(null), [sidebarOpen,setSidebarOpen]=useState(false), [localPanel,setLocalPanel]=useState(null), [gapConsent,setGapConsent]=useState(false);
   const activeId=useRef(null), sequence=useRef(0);
   const sidebarRef=useRef(null), menuRef=useRef(null);
   const closePanel=useCallback(()=>setPanel(null),[]);
-  const loadJobs=useCallback(async()=>{
-    setJobsState(previous=>previous==='ready'?'ready':'loading');
-    try {const data=await request('/jobs?limit=100');setJobs(data);setJobsState('ready');return data;}
-    catch(err){setJobsState('error');throw err;}
-  },[]);
-  const loadJob=useCallback(async(id)=>{
+  const loadJobs=useCallback(async()=>{const data=await request('/jobs?limit=100');setJobs(data);return data;},[]);
+  const loadJob=useCallback(async(id,{resetPaper=false}={})=>{
     const call=++sequence.current;
-    setLoadError('');
-    try {
-      const [details,papers,docs,claims,gaps]=await Promise.all(jobPaths(id).map(path=>request(path)));
-      if(activeId.current!==id || call!==sequence.current) return;
-      setBundle({jobId:id,details,papers,docs,claims,gaps});
-    } catch(err) {
-      if(activeId.current===id && call===sequence.current) setLoadError(err.message);
-    }
+    const [details,papers,docs,claims,gaps]=await Promise.all(jobPaths(id).map(path=>request(path)));
+    if(activeId.current!==id || call!==sequence.current) return;
+    setBundle({jobId:id,details,papers,docs,claims,gaps});
+    setPaperId(previous=>!resetPaper && papers.some(p=>p.id===previous) ? previous : (papers.find(p=>p.included===true)?.id || preferredPaperId(papers) || papers[0]?.id || null));
   },[]);
   function chooseJob(id) {
-    activeId.current=id;sequence.current+=1;setBundle(null);setSelected(id);setExpanded(null);setPanel(null);setSidebarOpen(false);setError('');setNotice('');setLoadError('');
+    activeId.current=id;sequence.current+=1;setBundle(null);setSelected(id);setPaperId(null);setExpanded(null);setPanel(null);setSidebarOpen(false);setError('');setNotice('');setFailures({});setPreparation(null);setNeedsRefresh(false);
     try {if(id)localStorage.setItem(WORKSPACE_KEY,id);else localStorage.removeItem(WORKSPACE_KEY);} catch {/* Selection preference is optional. */}
-    if(id && id===selected) loadJob(id);
+    if(id && id===selected) loadJob(id).catch(err=>{if(activeId.current===id)setError(err.message);});
     if(!id) requestAnimationFrame(()=>document.getElementById('research-topic')?.focus());
   }
-  useEffect(()=>{let cancelled=false;loadJobs().then(data=>{if(cancelled)return;let saved=null;try{saved=localStorage.getItem(WORKSPACE_KEY);}catch{/* Optional preference. */}
-    const initial=resolveWorkspace(data.filter(job=>!isDevelopmentJob(job) || job.id===saved),saved);if(initial){activeId.current=initial;setSelected(initial);}}).catch(()=>{});return()=>{cancelled=true;};},[loadJobs]);
-  useEffect(()=>{if(selected)loadJob(selected);},[selected,loadJob]);
+  useEffect(()=>{let cancelled=false;loadJobs().then(data=>{if(cancelled)return;let saved=null;try{saved=localStorage.getItem(WORKSPACE_KEY);}catch{/* Optional preference. */}const initial=resolveWorkspace(data,saved);if(initial){activeId.current=initial;setSelected(initial);}}).catch(err=>{if(!cancelled)setError(err.message);});return()=>{cancelled=true;};},[loadJobs]);
+  useEffect(()=>{if(selected)loadJob(selected).catch(err=>{if(activeId.current===selected)setError(err.message);});},[selected,loadJob]);
   useEffect(()=>{
     if(!sidebarOpen)return undefined;
     sidebarRef.current?.querySelector('button:not(:disabled)')?.focus();
     function key(event){
       if(event.key==='Escape'){event.preventDefault();setSidebarOpen(false);menuRef.current?.focus();return;}
       if(event.key!=='Tab')return;
-      const items=[...(sidebarRef.current?.querySelectorAll('button:not(:disabled), input:not(:disabled)')||[])];
+      const items=[...(sidebarRef.current?.querySelectorAll('button:not(:disabled)')||[])];
       if(!items.length)return;
       if(event.shiftKey&&document.activeElement===items[0]){event.preventDefault();items[items.length-1].focus();}
       if(!event.shiftKey&&document.activeElement===items[items.length-1]){event.preventDefault();items[0].focus();}
     }
     document.addEventListener('keydown',key);return()=>document.removeEventListener('keydown',key);
   },[sidebarOpen]);
-  async function createJob(event){event.preventDefault();if(!topic.trim()||!cloudResearchConsent||busy)return;setBusy('create');setError('');setNotice('');try{const job=await createWorkspace(request,topic);activeId.current=job.id;setSelected(job.id);setTopic('');const run=await request(`/jobs/${encodeURIComponent(job.id)}/run`,{method:'POST',body:JSON.stringify({cloud_consent:true}),signal:AbortSignal.timeout(60000)});await Promise.all([loadJobs(),loadJob(job.id)]);setNotice(runNotice(run));}catch(err){setError(err.message);}finally{setCloudResearchConsent(false);setBusy('');}}
-
+  async function createJob(event){event.preventDefault();if(!topic.trim()||!cloudResearchConsent||busy)return;setBusy('create');setError('');setNotice('');try{const job=await createWorkspace(request,topic);activeId.current=job.id;setSelected(job.id);setTopic('');const run=await request(`/jobs/${encodeURIComponent(job.id)}/run`,{method:'POST',body:JSON.stringify({cloud_consent:true}),signal:AbortSignal.timeout(60000)});await Promise.all([loadJobs(),loadJob(job.id,{resetPaper:true})]);setNotice(runNotice(run));}catch(err){setError(err.message);}finally{setCloudResearchConsent(false);setBusy('');}}
+  async function discover(){if(!selected||busy)return;const id=selected;setBusy('discover');setError('');setNotice('');setFailures(p=>({...p,papers:false}));try{const result=await request(`/jobs/${encodeURIComponent(id)}/discover`,{method:'POST'});await Promise.all([loadJobs(),loadJob(id,{resetPaper:true})]);if(activeId.current===id){setExpanded(null);setPreparation(null);setNotice(`Discovery returned ${result.retrieved} records and saved ${result.shortlisted} shortlisted papers.`);}}catch(err){if(activeId.current===id){setError(err.message);setFailures(p=>({...p,papers:true}));}}finally{setBusy('');}}
+  async function processPaper(action){if(!selected||!paperId||busy)return;const id=selected,target=paperId;setBusy(action);setError('');setNotice('');setFailures(p=>({...p,evidence:false}));try{const result=await request(`/jobs/${encodeURIComponent(id)}/papers/${encodeURIComponent(target)}/${action}`,{method:'POST',signal:AbortSignal.timeout(60000)});await loadJob(id);if(activeId.current===id){if(['failed','unsupported','unavailable'].includes(result.status))setError(result.message);else setNotice(result.message);setExpanded(null);}}catch(err){if(activeId.current===id){setError(err.message);setFailures(p=>({...p,evidence:true}));if(err.code==='local_api_timeout')setNeedsRefresh(true);}}finally{setBusy('');}}
+  async function uploadPaper(file){if(!selected||!paperId||busy)return;const id=selected,target=paperId;setBusy('upload');setError('');setNotice('');try{const result=await request(`/jobs/${encodeURIComponent(id)}/papers/${encodeURIComponent(target)}/upload`,{method:'POST',headers:{'Content-Type':'application/pdf'},body:file,signal:AbortSignal.timeout(60000)});await loadJob(id);if(activeId.current===id)setNotice(result.reused?'Existing PDF reused.':'PDF saved. Review its association before cloud analysis.');}catch(err){if(activeId.current===id)setError(err.message);}finally{setBusy('');}}
+  async function prepareShortlist(){if(!selected||busy||needsRefresh)return;const id=selected;setBusy('prepare');setError('');setNotice('');setPreparation(null);setFailures(p=>({...p,evidence:false}));try{const result=await request(`/jobs/${encodeURIComponent(id)}/prepare-shortlist`,{method:'POST',signal:AbortSignal.timeout(60000)});await loadJob(id,{resetPaper:true});if(activeId.current===id){setPreparation(result);setExpanded('fulltext');setNotice('Preparation finished. Review the results below.');}}catch(err){if(activeId.current===id){setError(err.message);setFailures(p=>({...p,evidence:true}));if(err.message.includes('timed out'))setNeedsRefresh(true);}}finally{setBusy('');}}
+  async function refreshPreparation(){if(!selected||busy)return;setBusy('refresh');setError('');try{await loadJob(selected);setNeedsRefresh(false);setFailures(p=>({...p,evidence:false}));setNotice('Status refreshed. The server prevents overlapping processing.');}catch(err){setError(err.message);}finally{setBusy('');}}
+  async function detectGaps(){if(!selected||busy||!gapConsent)return;const id=selected;setBusy('gaps');setError('');setNotice('');try{const result=await request(`/jobs/${encodeURIComponent(id)}/gaps/detect`,{method:'POST',body:JSON.stringify({cloud_consent:true})});await loadJob(id);if(activeId.current===id)setNotice(result.status==='candidates'?`Saved ${result.accepted_count} provisional gap candidate${result.accepted_count===1?'':'s'}.`:'Gap detection abstained; no candidate was saved.');}catch(err){if(activeId.current===id)setError(err.message);}finally{setGapConsent(false);setBusy('');}}
   const current=visibleBundle(bundle,selected);
   const papers=current?.papers||[], docs=current?.docs||[], claims=current?.claims||[], gaps=current?.gaps||[], details=current?.details;
-  const workflow=details?.workflow;
-  const statusUsable=isUsableWorkflow(workflow);
-  const analyzedIds=new Set(workflow?.analysis_paper_ids||[]);
-  const analyzed=papers.filter(p=>analyzedIds.has(p.id)), notAnalyzed=papers.filter(p=>!analyzedIds.has(p.id));
-  const showStage=expanded ?? defaultStage(workflow);
-  const developmentJobs=jobs.filter(isDevelopmentJob);
-  const visibleJobs=jobs.filter(job=>showDevelopment || !isDevelopmentJob(job) || job.id===selected);
-  const listOutcomesMissing=jobs.length>0 && !jobs.some(hasKnownOutcome);
-  const reportHref=selected?`/api/jobs/${encodeURIComponent(selected)}/report.pdf`:'#';
-  const passageDocs=docs.filter(d=>d.chunks?.length);
-  function openPaper(id){setPanel({kind:'paper',paperId:id});}
-  function openChunk(d,c,quotation){setPanel({kind:'chunk',paperId:d.paper_id,documentId:d.id,chunkId:c.id,quotation});}
-  function openPassage(claim,evidence){const d=docs.find(doc=>(doc.chunks||[]).some(c=>c.id===evidence.chunk_id));const c=d?.chunks.find(x=>x.id===evidence.chunk_id);if(d&&c)openChunk(d,c,evidence.quotation);else setPanel({kind:'claim',claimId:claim.id});}
-  function toggleStage(id){setExpanded(value => (value ?? defaultStage(workflow)) === id ? '' : id);}
-  const stage=(key)=>workflow?.stages?.[key];
-
-  return <div className="app-shell">
-    {sidebarOpen && <button className="sidebar-backdrop" aria-label="Close saved research list" onClick={()=>setSidebarOpen(false)}/>}
-    <aside ref={sidebarRef} className={`sidebar ${sidebarOpen?'mobile-open':''}`} aria-label="Saved research">
-      <div className="sidebar-header"><div className="brand"><div className="brand-mark" aria-hidden="true"><span/><span/></div><strong>blindspot<span>.</span></strong></div></div>
-      <div className="sidebar-actions"><button className="primary new-research" disabled={!!busy} onClick={()=>chooseJob(null)}><Plus size={16} aria-hidden="true"/> New research</button></div>
-      <div className="side-label"><span>Saved research</span><span>{visibleJobs.length}</span></div>
-      <nav className="workspace-list" aria-label="Saved research jobs">
-        {listOutcomesMissing && <p className="side-notice" role="status">{MISSING_LIST_STATUS_MESSAGE}</p>}
-        {jobsState==='loading' && !jobs.length ? <p className="side-empty" role="status">Loading saved research…</p>
-          : jobsState==='error' && !jobs.length ? <div className="side-empty" role="alert"><p>Saved research could not be loaded. Make sure the local backend is running.</p><button className="secondary small-button" onClick={()=>loadJobs().catch(()=>{})}><RefreshCw size={14} aria-hidden="true"/> Try again</button></div>
-          : visibleJobs.length ? visibleJobs.map(job=>{const outcome=outcomeInfo(job.outcome);return <button key={job.id} data-workspace-id={job.id} disabled={!!busy} className={`workspace-item ${selected===job.id?'active':''}`} aria-current={selected===job.id?'page':undefined} onClick={()=>chooseJob(job.id)}>
-              <span className="workspace-name">{jobDisplayName(job.topic)}</span>
-              <span className="workspace-meta"><span>{formatDateTime(job.created_at)}</span>{hasKnownOutcome(job) && <StatusBadge status={job.outcome} tone={outcome.tone} label={outcome.label} small/>}</span>
-              {isDevelopmentJob(job) && <span className="workspace-dev">Development test job</span>}
-            </button>;})
-          : <p className="side-empty">No saved research yet. Start with a research question.</p>}
-      </nav>
-      <div className="sidebar-footer">
-        {developmentJobs.length>0 && <label className="dev-toggle"><input type="checkbox" checked={showDevelopment} onChange={e=>setShowDevelopment(e.target.checked)}/> Show development test jobs ({developmentJobs.length})</label>}
-        <div className="side-bottom"><ShieldCheck size={16} aria-hidden="true"/><span>Every finding links to its source page</span></div>
-      </div>
+  const flow=threadState(current,{busy,failures,needsRefresh});
+  // Stage labels come only from the backend; without a usable status none are shown.
+  const statusUsable=workflowUsable(details?.workflow), states=statusUsable?flow.states:{};
+  const showStage=expanded ?? flow.active;
+  const shortlist=papers.filter(p=>p.included===true), other=papers.filter(p=>p.included!==true), alternatives=eligibleAlternatives(papers);
+  const preparationCounts=preparationSummary(shortlist);
+  const alternativePreparation=alternativePreparationSummary(papers);
+  const totalEvidenceReady=preparationCounts.ready+alternativePreparation.evidenceReady;
+  const allChunks=docs.flatMap(d=>(d.chunks||[]).map(c=>({document:d,chunk:c})));
+  function openPaper(id){setPaperId(id);setPanel({kind:'paper',paperId:id});}
+  function openChunk(d,c){setPaperId(d.paper_id);setPanel({kind:'chunk',paperId:d.paper_id,documentId:d.id,chunkId:c.id});}
+  function showMilestone(id){setExpanded(id);requestAnimationFrame(()=>document.getElementById(`stage-${id}`)?.scrollIntoView({block:'nearest',behavior:'smooth'}));}
+  function toggleMilestone(id){setExpanded(current => (current ?? flow.active) === id ? '' : id);}
+  function nextAction(){switch(flow.action.kind){case'discover':discover();break;case'new':chooseJob(null);break;case'prepare':prepareShortlist();break;case'refresh':refreshPreparation();break;case'detect_gaps':showMilestone('gaps');break;case'review_papers':showMilestone('papers');if(paperId)openPaper(paperId);break;case'review_options':showMilestone('fulltext');if(paperId)openPaper(paperId);break;case'review_failure':showMilestone('fulltext');if(flow.action.paperId)openPaper(flow.action.paperId);break;case'review_alternative':showMilestone('fulltext');if(flow.alternatives?.[0])openPaper(flow.alternatives[0].id);break;case'inspect_evidence':{const item=flow.usable?.[0]||flow.chunks?.[0];if(item)openChunk(item.document,item.chunk);break;}case'review_claims':if(claims[0])setPanel({kind:'claim',claimId:claims[0].id});break;default:document.getElementById('research-topic')?.focus();}}
+  return <div className="app-shell thread-shell">
+    {sidebarOpen && <button className="sidebar-backdrop" aria-label="Close workspaces" onClick={()=>setSidebarOpen(false)}/>}
+    <aside ref={sidebarRef} className={`sidebar workflow-sidebar thread-sidebar ${sidebarOpen?'mobile-open':''}`} aria-label="Workspaces">
+      <div className="brand"><div className="brand-mark"><span/><span/></div><div><strong>blindspot<span>.</span></strong><small>RESEARCH WORKSPACE</small></div></div>
+      <button className="new-research" disabled={!!busy} onClick={()=>chooseJob(null)}><Plus size={16}/> New research</button>
+      <div className="side-label workspace-label">WORKSPACES <span>{jobs.length}</span></div>
+      <nav className="workspace-list" aria-label="Saved research jobs">{jobs.length?jobs.map(job=><button key={job.id} data-workspace-id={job.id} disabled={!!busy} className={`workspace-item ${selected===job.id?'active':''}`} aria-current={selected===job.id?'page':undefined} onClick={()=>chooseJob(job.id)}><BookOpen size={15}/><span>{job.topic}<small>{formatDate(job.created_at)}</small></span></button>):<p className="side-empty">No workspaces yet. Start with a research idea.</p>}</nav>
+      <div className="side-bottom"><ShieldCheck size={16}/><div><strong>Evidence first</strong><span>Built for careful research</span></div></div>
     </aside>
-    <main className="main">
-      <header className="topbar">
-        <div className="topbar-context">
-          <button ref={menuRef} className="icon-button mobile-menu" aria-label="Open saved research list" aria-expanded={sidebarOpen} onClick={()=>setSidebarOpen(true)}><Menu size={22}/></button>
-          <span className="topbar-brand" aria-hidden="true">blindspot<span>.</span></span>
-          <span className="topbar-label">{!selected ? 'New research' : 'Research results'}</span>
-        </div>
-        <span className="local-status">Saved on this computer</span>
-      </header>
-      <div className="thread-layout"><div className="thread-scroll"><div className="thread-content">
+    <main className="main thread-main"><header className="topbar thread-topbar"><div className="thread-heading"><button ref={menuRef} className="icon-button mobile-menu" aria-label="Open workspaces" aria-expanded={sidebarOpen} onClick={()=>setSidebarOpen(true)}><Menu size={20}/></button><div><span>WORKSPACE</span><strong title={details?.topic||'New research'}>{details?.topic||(selected?'Loading workspace…':'New research')}</strong></div></div><div className="top-right"><span className="local-status">Local workspace</span><ProfileMenu onChoose={setLocalPanel}/></div></header>
+      <div className={`thread-layout ${panel?'has-panel':''}`}><div className="thread-scroll"><div className="thread-content">
         {error && <div className="alert error" role="alert"><span>{error}</span><button onClick={()=>setError('')} aria-label="Dismiss error"><X size={16}/></button></div>}
         {notice && <div className="alert" role="status"><span>{notice}</span><button onClick={()=>setNotice('')} aria-label="Dismiss notification"><X size={16}/></button></div>}
-        {!selected ? <div className="thread-welcome"><div className="eyebrow"><span className="eyebrow-dot" aria-hidden="true"/> Your research, in focus</div><h1>Start with a question.</h1><p>Blindspot finds openly available papers on your topic, extracts source-backed findings, and checks whether they point to a research gap.</p><form className="research-box" onSubmit={createJob}><label htmlFor="research-topic">What would you like to explore?</label><textarea id="research-topic" value={topic} maxLength={4000} onChange={e=>setTopic(e.target.value)} placeholder="For example: deep learning for diabetic retinopathy screening" rows="4"/><label className="cloud-consent"><input type="checkbox" checked={cloudResearchConsent} onChange={e=>setCloudResearchConsent(e.target.checked)}/> I consent to short source passages being sent to Gemini (a cloud AI model) for a limited number of automatic analysis steps.</label><div className="compose-footer"><span>Results are saved on this computer.</span><button className="primary" disabled={!topic.trim()||!cloudResearchConsent||!!busy}><Plus size={16} aria-hidden="true"/> {busy==='create'?'Running research…':'Start research'}</button></div></form></div>
-        : loadError && !current ? <div className="state-card" role="alert"><h2>This research could not be loaded</h2><p>{loadError} If the backend was updated recently, restart it, then try again.</p><button className="secondary" onClick={()=>loadJob(selected)}><RefreshCw size={16} aria-hidden="true"/> Try again</button></div>
-        : !current ? <div className="state-card loading" role="status" aria-live="polite"><span className="spinner" aria-hidden="true"/><p>Loading saved research…</p></div>
-        : <>
-          <div className="thread-intro"><span className="mini-label">Research topic</span><h1>{jobDisplayName(details.topic)}</h1><JobMeta details={details}/></div>
-          {!statusUsable ? <div className="state-card" role="alert"><h2>Results can't be shown yet</h2><p className="state-message">{MISSING_STATUS_MESSAGE}</p><button className="secondary" onClick={()=>loadJob(selected)}><RefreshCw size={16} aria-hidden="true"/> Reload status</button></div> : <>
-          <ResultSummary details={details} reportHref={reportHref}/>
+        {localPanel && <div className="local-info"><button className="local-info-close" onClick={()=>setLocalPanel(null)} aria-label="Close"><X size={16}/></button><h2>{localPanel==='profile'?'Local workspace':'Current setup'}</h2><p>{localPanel==='profile'?'This single-user application has no signed-in account.':'Research records are stored locally. Cloud extraction requires explicit consent each time.'}</p></div>}
+        {!selected ? <div className="thread-welcome"><div className="eyebrow"><span className="eyebrow-dot"/> YOUR RESEARCH, IN FOCUS</div><h1>Start with a question.</h1><p>Find papers, examine their sources, and follow the evidence.</p><form className="research-box" onSubmit={createJob}><label htmlFor="research-topic">What would you like to explore?</label><textarea id="research-topic" value={topic} maxLength={4000} onChange={e=>setTopic(e.target.value)} placeholder="Describe your research idea…" rows="4"/><label className="cloud-consent"><input type="checkbox" checked={cloudResearchConsent} onChange={e=>setCloudResearchConsent(e.target.checked)}/> I consent to source evidence being sent to Gemini for bounded automatic claim extraction.</label><div className="compose-footer"><span>Creates a local research workspace.</span><button className="primary" disabled={!topic.trim()||!cloudResearchConsent||!!busy}><Plus size={15}/> Create workspace</button></div></form></div> : !current ? <div role="status" className="workspace-loading">{error?'The workspace could not be loaded. Select it again to retry.':'Loading research workspace…'}</div> : <>
+          <div className="thread-intro"><span className="mini-label">RESEARCH THREAD</span><h1>{details.topic}</h1>
+            {statusUsable ? <div className="research-metrics" aria-label="Saved research progress">
+              <span><strong>{details.workflow.analysis_paper_ids.length}</strong> analyzed papers</span>
+              <span><strong>{details.workflow.evidence_chunk_count}</strong> evidence passages</span>
+              <span><strong>{details.workflow.claim_count}</strong> {details.workflow.claim_count===1?'claim':'claims'} · <strong>{details.workflow.assessment_count}</strong> assessed</span>
+              <span><strong>{details.workflow.supported_paper_count}</strong> {details.workflow.supported_paper_count===1?'paper':'papers'} supported</span>
+              <span><strong>{details.workflow.provisional_gap_count}</strong> provisional gaps</span>
+            </div> : <p className="warning status-missing" role="alert">{STATUS_MISSING_MESSAGE}</p>}
+          </div>
+          <nav className="journey-tracker" aria-label="Research progress">{milestones.map((m,i)=><button key={m.id} onClick={()=>showMilestone(m.id)} aria-current={showStage===m.id?'step':undefined}><span className={`tracker-dot ${states[m.id]||''}`}>{DONE_STATES.includes(states[m.id])?'✓':i+1}</span><span>{m.label}{states[m.id] && <small>{labelState(states[m.id])}</small>}</span></button>)}</nav>
           <div className="thread-cards">
-            <StageCard id="topic" number="01" title="Research topic" stage={null} summary={details.topic} open={showStage==='topic'} onToggle={toggleStage}>
-              <p>{details.topic}</p>
-              <TechnicalDetails><p>Job ID <code>{details.id}</code> · saved job status: {details.status}</p>{details.warnings?.map(w=><p key={w}>Message recorded by the last automatic run: {w}</p>)}</TechnicalDetails>
-            </StageCard>
-            <StageCard id="research" number="02" title="Paper discovery & full-text preparation" stage={stage('preparation')} open={showStage==='research'} onToggle={toggleStage}>
-              <StageNote id="preparation" stage={stage('preparation')}/>
-              <p className="explainer">Discovered papers matched your topic. Analyzed papers are the ones whose full text could be legally obtained and checked page by page; only these are used for findings and gaps.</p>
-              <h4 className="list-heading">Analyzed papers ({analyzed.length})</h4>
-              {analyzed.length ? <div className="paper-list">{analyzed.map(p=><PaperCard key={p.id} paper={p} claims={claims} onOpen={()=>openPaper(p.id)}/>)}</div> : <p className="muted">No paper was analyzed.</p>}
-              <DiscoveredList papers={notAnalyzed} onOpen={openPaper}/>
-              <TechnicalDetails><p>Recorded reason: {stage('preparation')?.detail}</p>{details.searches?.map((s,i)=><p key={i}>Search source {s.source}: {s.failed?'search failed':`${s.retrieved} records retrieved`}</p>)}</TechnicalDetails>
-            </StageCard>
-            <StageCard id="evidence" number="03" title="Evidence" stage={stage('evidence')} open={showStage==='evidence'} onToggle={toggleStage}>
-              <StageNote id="evidence" stage={stage('evidence')}/>
-              {passageDocs.length>0 && <p className="explainer">Passages are exact excerpts from each analyzed paper, linked to their PDF page. You don't need to read them; they are kept so every finding can be traced to its source.</p>}
-              {passageDocs.length>0 && <div>{passageDocs.map(d=><div className="evidence-paper" key={d.id}><strong>{d.paper_title}</strong><span>{d.chunk_count ?? d.chunks.length} passages</span><button className="secondary" onClick={()=>openChunk(d,d.chunks[0])}>Read passages</button></div>)}</div>}
-              {!passageDocs.length && stage('evidence')?.status==='completed' && <p className="muted">The saved passages could not be loaded for display. Reload the page to try again.</p>}
-              <TechnicalDetails><p>Recorded reason: {stage('evidence')?.detail}</p></TechnicalDetails>
-            </StageCard>
-            <StageCard id="findings" number="04" title="Findings" stage={stage('findings')} open={showStage==='findings'} onToggle={toggleStage}>
-              <StageNote id="findings" stage={stage('findings')}/>
-              <FindingsIntro claims={claims}/>
-              {claims.length>0 && <div className="finding-list">{claims.map(c=><FindingCard key={c.id} claim={c} onOpenPassage={openPassage}/>)}</div>}
-              {!claims.length && stage('findings')?.status==='found' && <p className="muted">The saved findings could not be loaded for display. Reload the page to try again.</p>}
-              <TechnicalDetails><p>Recorded reason: {stage('findings')?.detail}</p>{stage('findings')?.attempts && (()=>{const a=stage('findings').attempts;return <p>Extraction attempts: {a.accepted} accepted · {a.abstained} abstained · {a.failed} failed{a.failure_categories?.length?` (${a.failure_categories.join(', ')})`:''}. Failed attempts are not retried automatically.</p>;})()}</TechnicalDetails>
-            </StageCard>
-            <StageCard id="gaps" number="05" title="Research gaps" stage={stage('gaps')} open={showStage==='gaps'} onToggle={toggleStage}>
-              <GapStageBody workflow={workflow} gaps={gaps} claims={claims} papers={papers} onOpenClaim={claim=>setPanel({kind:'claim',claimId:claim.id})}/>
-            </StageCard>
-          </div></>}
+            <Milestone id="topic" number="01" title="Research topic" summary={details.topic} state={states.topic} open={showStage==='topic'} onToggle={toggleMilestone}><p>{details.topic}</p><p className="muted">Created {formatDate(details.created_at)} · {papers.length} saved papers</p>{details.warnings?.map(w=><p className="warning" key={w}>Recorded at the last automatic run: {w}</p>)}</Milestone>
+            <Milestone id="research" number="02" title="Paper discovery & full-text preparation" summary={details.workflow?.stages?.preparation?.measure || `${papers.length} candidates discovered`} state={states.research} open={showStage==='research'} onToggle={toggleMilestone}>
+              {details.workflow?.stages?.preparation?.detail && <p>{details.workflow.stages.preparation.detail}</p>}<div className="milestone-toolbar"><p><strong>{flow.analysis.length}</strong> verified analysis-ready papers from <strong>{papers.length}</strong> candidates</p><span className="muted">Discovery and legal source preparation run automatically.</span></div>
+              {flow.analysis.length?flow.analysis.map(p=><PaperRow key={p.id} paper={p} onClick={()=>openPaper(p.id)}/>):<p className="thread-empty">No source-verified full text was prepared; this limitation is retained in the report.</p>}
+              {other.length>0 && <details className="other-list"><summary>Other discovered papers ({other.length})</summary>{other.map(p=><PaperRow key={p.id} paper={p} onClick={()=>openPaper(p.id)}/>)}</details>}
+              {details.searches?.length>0 && <details className="advanced"><summary>Search activity</summary>{details.searches.map((s,i)=><p key={i}>{s.source}: {s.failed?'Search failed':`${s.retrieved} records retrieved`}</p>)}</details>}
+            </Milestone>
+            <div hidden><Milestone id="legacy-fulltext" number="03" title="Full-text preparation" summary="" state="not_started" open={false} onToggle={()=>{}}>
+              {!papers.length?<p className="thread-empty">Automatic discovery has not yet saved papers for this job.</p>:<><p><strong>{totalEvidenceReady}</strong> evidence-ready paper{totalEvidenceReady===1?'':'s'} available for this research job.</p><div className="preparation-counts" aria-label="Shortlist preparation summary"><span><strong>{preparationCounts.ready}</strong> shortlisted evidence ready</span><span><strong>{preparationCounts.processing}</strong> shortlisted awaiting processing</span><span><strong>{preparationCounts.needs_pdf}</strong> shortlisted papers lack supported PDFs</span>{preparationCounts.failed>0 && <span><strong>{preparationCounts.failed}</strong> shortlisted acquisition failed</span>}{preparationCounts.unknown>0 && <span><strong>{preparationCounts.unknown}</strong> shortlist status unavailable</span>}</div>{shortlist.map(p=><PreparationRow key={p.id} paper={p} onInspect={()=>openPaper(p.id)}/>)}<p className="muted">The original shortlist is preserved. Its missing-PDF count does not prevent evidence recovery from job-associated alternatives.</p>{alternativePreparation.evidenceReady>0 && <p className="muted">Automatic recovery prepared evidence from {alternativePreparation.evidenceReady} job-associated alternative source{alternativePreparation.evidenceReady===1?'':'s'}. This does not establish scientific verification or research gaps.</p>}{(alternativePreparation.failed>0||preparationCounts.failed>0) && <details className="advanced"><summary>Technical details: {alternativePreparation.failed+preparationCounts.failed} recorded acquisition failure{alternativePreparation.failed+preparationCounts.failed===1?'':'s'}</summary><p>Failures are preserved per paper and are not retried automatically. Inspect a paper for its sanitized source state.</p></details>}{alternatives.length>0 && <details className="other-list"><summary>Eligible alternatives ({alternatives.length})</summary>{alternatives.map(p=><PreparationRow key={p.id} paper={p} onInspect={()=>openPaper(p.id)}/>)}</details>}</>}
+            </Milestone></div>
+            <Milestone id="evidence" number="03" title="Evidence" summary={details.workflow?.stages?.evidence?.measure || (allChunks.length?`${docs.reduce((n,d)=>n+(d.chunk_count ?? d.chunks?.length ?? 0),0)} saved passages available`:'No finalized evidence')} state={states.evidence} open={showStage==='evidence'} onToggle={toggleMilestone}>
+              {allChunks.length?docs.filter(d=>d.chunks?.length).map(d=><div className="evidence-paper" key={d.id}><strong>{d.paper_title}</strong><span>{d.chunk_count ?? d.chunks.length} source-verified passages{(d.chunk_count ?? d.chunks.length) > d.chunks.length ? ` (first ${d.chunks.length} shown)` : ''}</span><button className="secondary" onClick={()=>openChunk(d,d.chunks[0])}>View supporting evidence</button></div>):<p className="thread-empty">Automatic source preparation has not produced page-linked evidence yet.</p>}
+            </Milestone>
+            <Milestone id="findings" number="04" title="Findings" summary={details.workflow?.stages?.findings?.measure || (claims.length?`${claims.length} saved ${claims.length===1?'claim':'claims'}`:'Automatic analysis has not produced findings')} state={states.findings} open={showStage==='findings'} onToggle={toggleMilestone}>
+              <p className={claims.length?undefined:'thread-empty'}>{details.workflow?.stages?.findings?.detail || (claims.length ? '' : 'No source-grounded findings were saved.')}</p>
+              {claims.length>0 && <p className="muted">Source linkage and automated assessment are separate checks; automated assessment is not human review.</p>}
+              {claims.map(c=><button key={c.id} className="finding-row" onClick={()=>setPanel({kind:'claim',claimId:c.id})}><strong>{c.statement}</strong><span>{c.paper_title}</span><span>Automated assessment: {c.automated_assessment_status?.replaceAll('_',' ') || 'Not assessed'}</span></button>)}
+              <AttemptDetails attempts={details.workflow?.stages?.findings?.attempts}/>
+            </Milestone>
+            <Milestone id="gaps" number="05" title="Research gaps" summary={details.workflow?.stages?.gaps?.measure || (gaps.length?`${gaps.length} provisional ${gaps.length===1?'gap':'gaps'} saved`:'No provisional gap is saved')} state={states.gaps} open={showStage==='gaps'} onToggle={toggleMilestone}>
+              {gaps.length?gaps.map(g=><button className="finding-row" key={g.id} onClick={()=>setPanel({kind:'gap',gap:g})}><strong>{g.statement}</strong><span>Provisional · {g.category.replaceAll('_',' ')}</span></button>):<div className="panel-note"><p>{details.workflow?.stages?.gaps?.detail || 'No provisional research gap is saved.'}</p></div>}
+              <p>Saved candidates are provisional and not established as globally novel.</p>
+              <a className="secondary thread-action" href={`/api/jobs/${encodeURIComponent(selected)}/report.pdf`}>Export PDF report</a>
+            </Milestone>
+          </div>
         </>}
-      </div></div>
-      <EvidencePanel panel={panel} close={closePanel} jobId={selected} papers={papers} docs={docs} claims={claims} readOnly busy={busy} setBusy={setBusy} processPaper={()=>{}} uploadPaper={()=>{}} refresh={()=>loadJob(selected)} openPanel={setPanel} openPaper={openPaper} onReviewClaims={closePanel}/>
+      </div>{current && <div className="next-action"><div><span className="mini-label">REPORT</span><p>The report shows the same stage statuses, counts and recorded reasons as this workspace.</p></div><a className="primary" href={`/api/jobs/${encodeURIComponent(selected)}/report.pdf`}>View PDF<ArrowRight size={15}/></a></div>}</div>
+      <EvidencePanel panel={panel} close={closePanel} jobId={selected} papers={papers} docs={docs} claims={claims} readOnly busy={busy} setBusy={setBusy} processPaper={processPaper} uploadPaper={uploadPaper} refresh={()=>loadJob(selected)} openPanel={setPanel} openPaper={openPaper} onReviewClaims={()=>{closePanel();showMilestone('findings');}}/>
       </div>
     </main>
   </div>;
 }
+
+function Milestone({id,number,title,summary,state,open,onToggle,children}) {return <section id={`stage-${id}`} className={`milestone ${open?'open':''}`}><button className="milestone-header" aria-expanded={open} onClick={()=>onToggle(id)}><span className="milestone-number">{number}</span><span className="milestone-title"><strong>{title}</strong><small>{summary}</small></span>{state && <span className={`milestone-state ${state}`}>{labelState(state)}</span>}<ChevronDown size={16}/></button>{open && <div className="milestone-body">{children}</div>}</section>;}
+function PaperRow({paper,onClick}) {return <button className="paper-row" onClick={onClick}><span><strong>{paper.title}</strong><small>{displayAuthors(paper.authors)} · {paper.year||'Year not provided'} · {paper.source}</small><small>Full text: {documentLabel(paper.document?.status)}</small></span><ArrowRight size={15}/></button>;}
+function AttemptDetails({attempts:a}) {if(!a || a.accepted+a.abstained+a.failed===0)return null;return <details className="advanced"><summary>Technical details: claim-extraction attempts</summary><p>{a.accepted} accepted · {a.abstained} abstained · {a.failed} failed{a.failure_categories?.length?` (${a.failure_categories.join(', ')})`:''}. Failed attempts are not retried automatically.</p></details>;}
+const labelState=stateLabel;
+function formatDate(value){const date=parseTimestamp(value);return !date?'Date unavailable':date.toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'});}
 
 createRoot(document.getElementById('root')).render(<App/>);

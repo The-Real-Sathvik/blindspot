@@ -1,7 +1,7 @@
 """Regression tests for the authoritative job-state projection and report agreement."""
 from datetime import datetime, timedelta, timezone
 
-from app.models.research import (AutomatedProvisionalGap, AutomatedSemanticAssessment, ClaimEvidence, DocumentProcessingAttempt, EvidenceChunk,
+from app.models.research import (AutomatedProvisionalGap, AutomatedSemanticAssessment, ClaimEvidence, EvidenceChunk,
     ExtractedClaim, ModelRun, Paper, ResearchJob, ResearchJobPaper, SourceDocument)
 from app.schemas.research import (AgentRole, CitationCheckStatus, ClaimType, ExtractionOutcomeStatus, JobStatus,
     ModelRunStatus, SemanticSupportStatus)
@@ -12,7 +12,7 @@ NOW = datetime(2026, 11, 27, tzinfo=timezone.utc)
 
 
 def _paper(session, job, index, *, selected=True, evidence=True):
-    paper = Paper(title=f"Paper {index}", authors=[], openalex_id=f"W-state-{job.id}-{index}", open_access_metadata={})
+    paper = Paper(title=f"Paper {index}", authors=[], openalex_id=f"W-state-{job.topic[:6]}-{index}", open_access_metadata={})
     link = ResearchJobPaper(research_job=job, paper=paper, included=True, analysis_selected=selected, relevance_score=1 - index / 10)
     session.add(link)
     chunk = None
@@ -160,44 +160,6 @@ def test_gap_outcomes_failed_abstained_found_and_running(session):
     assert project(session, found.id)["stages"]["gaps"]["status"] == "gap_found"
     assert project(session, running.id)["stages"]["gaps"]["status"] == "running"
     assert project(session, running.id)["running"] is True
-
-
-def test_overall_outcome_keeps_failure_not_run_ineligible_and_abstained_distinct(session):
-    found = _supported_pair(session, "outcome found")
-    run = _gap_run(session, found, config={"agent_outcome": "generated"})
-    session.add(AutomatedProvisionalGap(research_job_id=found.id, model_run_id=run.id, identity_hash="o" * 64,
-                                        statement="Gap.", rationale="Why.", uncertainty="Small corpus."))
-    abstained = _supported_pair(session, "outcome abstained"); _gap_run(session, abstained, config={"agent_outcome": "abstained"})
-    gap_failed = _supported_pair(session, "outcome gap failed"); _gap_run(session, gap_failed, status=ModelRunStatus.FAILED, category="output_truncated")
-    findings_failed = _job(session, "outcome findings failed"); _paper(session, findings_failed, 0)
-    _run(session, findings_failed, AgentRole.CLAIM_EXTRACTION, status=ModelRunStatus.FAILED, outcome=ExtractionOutcomeStatus.FAILED_INFERENCE)
-    not_run = _job(session, "outcome not run"); _paper(session, not_run, 0)
-    ineligible = _job(session, "outcome ineligible")
-    paper, chunk, _ = _paper(session, ineligible, 0)
-    _claim(session, ineligible, paper, chunk, assessment=SemanticSupportStatus.SUPPORTED)
-    running = _supported_pair(session, "outcome running"); running.status = JobStatus.PROCESSING
-    no_text = _job(session, "outcome no text")
-    unavailable, _, _ = _paper(session, no_text, 0, selected=False, evidence=False)
-    session.add(DocumentProcessingAttempt(research_job_id=no_text.id, paper_id=unavailable.id,
-                                          operation="acquire", outcome="failed", stage="download", started_at=NOW))
-    nothing = _job(session, "outcome nothing", JobStatus.PENDING)
-    session.commit()
-    expected = {found: "gap_found", abstained: "abstained", gap_failed: "failed", findings_failed: "failed",
-                not_run: "not_run", ineligible: "not_eligible", running: "running", no_text: "no_usable_full_text", nothing: "not_started"}
-    assert {job.topic: project(session, job.id)["outcome"] for job in expected} == {job.topic: value for job, value in expected.items()}
-
-
-def test_job_list_includes_the_projected_outcome(tmp_path):
-    from fastapi.testclient import TestClient
-    from app.db.base import Base
-    from app.db.session import create_session_factory, create_sqlite_engine
-    from app.main import create_app
-    engine = create_sqlite_engine("sqlite:///" + (tmp_path / "list.db").as_posix()); Base.metadata.create_all(engine)
-    with TestClient(create_app(session_factory=create_session_factory(engine)), headers={"X-Blindspot-Request": "1"}) as client:
-        job = client.post("/api/jobs", json={"topic": "Outcome in list"}).json()
-        listed = client.get("/api/jobs").json()[0]
-        assert listed["id"] == job["id"] and listed["outcome"] == client.get(f"/api/jobs/{job['id']}").json()["workflow"]["outcome"] == "not_started"
-    engine.dispose()
 
 
 def test_no_stage_claims_sufficient_coverage(session):

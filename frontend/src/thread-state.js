@@ -87,6 +87,22 @@ export function runNotice(run) {
   return 'Automatic research run ended. Each stage below shows its recorded status and reason.';
 }
 
+export const STATUS_MISSING_MESSAGE = "Blindspot couldn't read the saved status of this research. The backend may be outdated: restart it, then reload this page.";
+
+/** True only when the backend returned a status for every stage; the UI never guesses one. */
+export function workflowUsable(workflow) {
+  return Boolean(workflow?.stages && ['preparation', 'evidence', 'findings', 'gaps']
+    .every(key => typeof workflow.stages[key]?.status === 'string' && workflow.stages[key].status));
+}
+
+/** API timestamps are UTC without a zone designator; never parse them as local time. */
+export function parseTimestamp(value) {
+  if (!value) return null;
+  const text = String(value);
+  const date = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(text) ? text : `${text}Z`);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
 export function sourceForClaim(claim, docs) {
   for (const evidence of claim?.evidence || []) {
     for (const document of docs || []) {

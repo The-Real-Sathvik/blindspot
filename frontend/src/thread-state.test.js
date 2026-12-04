@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {DONE_STATES, runNotice, stateLabel, threadState, sourceForClaim} from './thread-state.js';
+import {DONE_STATES, parseTimestamp, runNotice, stateLabel, threadState, sourceForClaim, workflowUsable} from './thread-state.js';
 
 test('next action follows saved state without running work', () => {
   assert.equal(threadState(null).action.kind, 'start');
@@ -138,4 +138,21 @@ test('no stage label claims sufficient coverage', () => {
 test('run notice reflects the server outcome', () => {
   assert.equal(runNotice({status:'blocked',limitation:'Paper discovery is unavailable; retry this job later.'}),'Paper discovery is unavailable; retry this job later.');
   assert.doesNotMatch(runNotice({status:'complete'}), /finished/i);
+});
+
+test('status is usable only when the backend returned a status for every stage', () => {
+  const stages = {preparation:{status:'completed'}, evidence:{status:'completed'}, findings:{status:'found'}, gaps:{status:'abstained'}};
+  assert.ok(workflowUsable({stages}));
+  assert.ok(!workflowUsable(undefined));
+  assert.ok(!workflowUsable({}));
+  assert.ok(!workflowUsable({stages:{...stages, gaps:{processing:'finished'}}}));  // older backend shape
+  assert.ok(!workflowUsable({stages:{preparation:stages.preparation}}));
+});
+
+test('API UTC timestamps are not parsed as local time', () => {
+  assert.equal(parseTimestamp('2026-11-27T17:22:59').toISOString(), '2026-11-27T17:22:59.000Z');
+  assert.equal(parseTimestamp('2026-11-27T17:22:59Z').toISOString(), '2026-11-27T17:22:59.000Z');
+  assert.equal(parseTimestamp('2026-11-27T17:22:59+05:30').toISOString(), '2026-11-27T11:52:59.000Z');
+  assert.equal(parseTimestamp(null), null);
+  assert.equal(parseTimestamp('not a date'), null);
 });
