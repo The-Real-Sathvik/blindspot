@@ -39,6 +39,34 @@ export function stageStatus(stageKey, stage) {
   return STAGE_STATUS[stage.status] || {tone:'muted', label:'Status unavailable'};
 }
 
+export const MISSING_STATUS_MESSAGE = "Blindspot couldn't read the saved status of this research. The backend may be outdated: restart it, then reload this page.";
+export const MISSING_LIST_STATUS_MESSAGE = 'Outcomes are not available for saved research. The backend may be outdated: restart it, then reload this page.';
+
+const STAGE_KEYS = ['preparation', 'evidence', 'findings', 'gaps'];
+
+/** True only when the backend returned a complete, recognised job state. Never guess. */
+export function isUsableWorkflow(workflow) {
+  return Boolean(workflow && OUTCOMES[workflow.outcome] && workflow.stages
+    && STAGE_KEYS.every(key => typeof workflow.stages[key]?.status === 'string' && STAGE_STATUS[workflow.stages[key].status]));
+}
+
+export function hasKnownOutcome(job) {
+  return Boolean(job && OUTCOMES[job.outcome]);
+}
+
+export function authorNames(authors) {
+  if (!Array.isArray(authors)) return [];
+  return authors.map(a => typeof a === 'string' ? a : (a?.name || a?.display_name)).filter(Boolean);
+}
+
+/** First `limit` authors plus "et al."; the full list stays available for expansion. */
+export function authorSummary(authors, limit = 3) {
+  const names = authorNames(authors);
+  if (!names.length) return {short: 'Authors not provided', all: [], hidden: 0};
+  const hidden = Math.max(0, names.length - limit);
+  return {short: names.slice(0, limit).join(', ') + (hidden ? ' et al.' : ''), all: names, hidden};
+}
+
 export function outcomeInfo(outcome) {
   return OUTCOMES[outcome] || {tone:'muted', label:'Status unavailable', headline:'Status unavailable'};
 }

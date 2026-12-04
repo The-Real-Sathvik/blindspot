@@ -1,7 +1,7 @@
-import React from 'react';
+import React, {useState} from 'react';
 import {ChevronDown, FileText} from 'lucide-react';
-import {displayAuthors, documentLabel} from './api';
-import {SUPPORTED_MEANING, assessmentInfo, formatDateTime, gapReferences, resultSummary, stageStatus} from './research-summary.js';
+import {documentLabel} from './api';
+import {SUPPORTED_MEANING, assessmentInfo, authorSummary, formatDateTime, gapReferences, resultSummary, stageStatus} from './research-summary.js';
 import {gapStageMessage, paperFindingStatus, stageNote} from './research-messages.js';
 
 // Icons differ per status (not only colour) so failed, not run, not eligible
@@ -32,21 +32,21 @@ export function ResultSummary({details, reportHref}) {
       <div><dt>What this means</dt><dd>{summary.meaning}</dd></div>
     </dl>
     <ul className="result-facts" aria-label="Research counts">
-      <li><strong>{c.discovered}</strong> papers discovered</li>
-      <li><strong>{c.analyzed}</strong> analyzed in full</li>
-      <li><strong>{c.supported}</strong> of {c.analyzed} with a supported finding</li>
-      <li><strong>{c.gaps}</strong> provisional {c.gaps === 1 ? 'gap' : 'gaps'}</li>
+      <li><strong>{c.discovered}</strong><span>papers discovered</span></li>
+      <li><strong>{c.analyzed}</strong><span>analyzed in full</span></li>
+      <li><strong>{c.supported} of {c.analyzed}</strong><span>with a supported finding</span></li>
+      <li><strong>{c.gaps}</strong><span>provisional {c.gaps === 1 ? 'gap' : 'gaps'}</span></li>
     </ul>
   </section>;
 }
 
-export function StageCard({id, number, title, stage, open, onToggle, children}) {
+export function StageCard({id, number, title, stage, summary = stage?.measure, open, onToggle, children}) {
   const status = stageStatus(id, stage);
   return <section id={`stage-${id}`} className={`milestone stage-card${open ? ' open' : ''}`}>
     <h3 className="stage-heading">
       <button className="milestone-header" aria-expanded={open} aria-controls={`stage-body-${id}`} onClick={() => onToggle(id)}>
         <span className="milestone-number" aria-hidden="true">{number}</span>
-        <span className="milestone-title"><strong>{title}</strong>{stage?.measure && <small>{stage.measure}</small>}</span>
+        <span className="milestone-title"><strong>{title}</strong>{summary && <small title={summary}>{summary}</small>}</span>
         {stage && <StatusBadge status={stage.status} tone={status.tone} label={status.label} small/>}
         <ChevronDown size={16} aria-hidden="true"/>
       </button>
@@ -63,11 +63,20 @@ export function StageNote({id, stage}) {
 
 export function PaperCard({paper, claims, onOpen}) {
   const finding = paperFindingStatus(paper.id, claims);
-  return <button className="paper-card" onClick={onOpen}>
-    <strong>{paper.title}</strong>
-    <small>{displayAuthors(paper.authors)} · {paper.year || 'Year not provided'}</small>
-    <StatusBadge status={finding.status} tone={finding.tone} label={finding.label} small/>
-  </button>;
+  const authors = authorSummary(paper.authors);
+  const [showAll, setShowAll] = useState(false);
+  return <article className="paper-card">
+    <div className="paper-main">
+      <button className="paper-title" onClick={onOpen}>{paper.title}</button>
+      <p className="paper-authors">{showAll ? authors.all.join(', ') : authors.short}
+        {authors.hidden > 0 && <button className="text-button" aria-expanded={showAll} onClick={() => setShowAll(value => !value)}>
+          {showAll ? 'Show fewer' : `Show all ${authors.all.length} authors`}</button>}</p>
+    </div>
+    <div className="paper-side">
+      <span>{paper.year || 'Year not provided'}</span>
+      <StatusBadge status={finding.status} tone={finding.tone} label={finding.label} small/>
+    </div>
+  </article>;
 }
 
 export function FindingCard({claim, onOpenPassage}) {
@@ -125,7 +134,7 @@ export function GapStageBody({workflow, gaps, claims, papers, onOpenClaim}) {
   const message = gapStageMessage(workflow);
   return <>
     {message && <p className={`stage-note tone-${stageStatus('gaps', stage).tone} status-${stage?.status}`}>{message}</p>}
-    {gaps.map(gap => <GapCard key={gap.id} gap={gap} claims={claims} papers={papers} onOpenClaim={onOpenClaim}/>)}
+    {gaps.length > 0 && <div className="gap-list">{gaps.map(gap => <GapCard key={gap.id} gap={gap} claims={claims} papers={papers} onOpenClaim={onOpenClaim}/>)}</div>}
     {stage && <TechnicalDetails><p>{stage.measure}</p><p>Recorded reason: {stage.detail}</p></TechnicalDetails>}
   </>;
 }
@@ -144,6 +153,6 @@ export function DiscoveredList({papers, onOpen}) {
   return <details className="other-list"><summary>Discovered but not analyzed ({papers.length})</summary>
     <p className="muted">These papers matched the topic, but their full text could not be legally obtained or checked, so they were not used for findings or gaps.</p>
     {papers.map(p => <button key={p.id} className="paper-row" onClick={() => onOpen(p.id)}>
-      <span><strong>{p.title}</strong><small>{displayAuthors(p.authors)} · {p.year || 'Year not provided'} · Full text: {documentLabel(p.document?.status)}</small></span></button>)}
+      <strong>{p.title}</strong><small>{authorSummary(p.authors).short} · {p.year || 'Year not provided'} · Full text: {documentLabel(p.document?.status)}</small></button>)}
   </details>;
 }

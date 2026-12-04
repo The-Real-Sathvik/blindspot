@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {ABSTENTION_MESSAGE, assessmentInfo, formatDateTime, gapReferences, isDevelopmentJob, jobDisplayName,
+import {ABSTENTION_MESSAGE, assessmentInfo, authorSummary, formatDateTime, gapReferences, hasKnownOutcome, isDevelopmentJob, isUsableWorkflow, jobDisplayName,
   outcomeInfo, parseTimestamp, resultSummary, stageStatus} from './research-summary.js';
 import {defaultStage, gapStageMessage, paperFindingStatus, stageNote} from './research-messages.js';
 
@@ -106,4 +106,22 @@ test('verb agreement for one analyzed paper', () => {
   const s = resultSummary({workflow: workflow('failed', {findings: st('failed'), gaps: st('not_eligible')}, {analysis_paper_ids: ['a'], supported_paper_count: 0})});
   assert.match(s.happened, /0 of the 1 analyzed paper has a supported finding/);
   assert.match(resultSummary({workflow: workflow('not_eligible', {gaps: st('not_eligible')}, {supported_paper_count: 0})}).happened, /0 of the 2 analyzed papers have/);
+});
+
+test('status is usable only when the backend returned a complete, recognised state', () => {
+  assert.ok(isUsableWorkflow(workflow('gap_found', {})));
+  assert.ok(!isUsableWorkflow(undefined));
+  assert.ok(!isUsableWorkflow({stages: workflow('x', {}).stages}));                 // outdated backend: no outcome
+  assert.ok(!isUsableWorkflow({...workflow('gap_found', {}), stages: {preparation: {processing: 'finished'}}})); // old stage shape
+  assert.ok(!isUsableWorkflow(workflow('invented_outcome', {})));
+  assert.ok(!isUsableWorkflow(workflow('gap_found', {gaps: st('invented_status')})));
+  assert.ok(hasKnownOutcome({outcome: 'abstained'}) && !hasKnownOutcome({}) && !hasKnownOutcome({outcome: 'mystery'}));
+});
+
+test('authors are shortened to three with et al. and keep the full list', () => {
+  const many = authorSummary([{name: 'A. One'}, 'B. Two', {display_name: 'C. Three'}, 'D. Four', 'E. Five']);
+  assert.equal(many.short, 'A. One, B. Two, C. Three et al.');
+  assert.equal(many.hidden, 2); assert.equal(many.all.length, 5);
+  assert.deepEqual(authorSummary(['Solo']), {short: 'Solo', all: ['Solo'], hidden: 0});
+  assert.equal(authorSummary(null).short, 'Authors not provided');
 });
