@@ -70,7 +70,7 @@ export function threadState(bundle, {busy = '', failures = {}, needsRefresh = fa
 export const DONE_STATES = ['completed', 'completed_with_alternatives', 'found', 'gap_found'];
 
 const STATE_LABELS = {
-  running:'Running', in_progress:'Running', not_run:'Not run', not_started:'Not started', not_eligible:'Not eligible',
+  running:'Running', in_progress:'Running', interrupted:'Interrupted', not_run:'Not run', not_started:'Not started', not_eligible:'Not eligible',
   no_usable_full_text:'No usable full text', completed:'Complete', found:'Findings saved', abstained:'Abstained',
   failed:'Failed', gap_found:'Provisional gap found', no_gap:'Completed · no gap saved',
   // Legacy frontend-derived states (responses without a backend status).

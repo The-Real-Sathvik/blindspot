@@ -7,7 +7,8 @@ skipped or ineligible step is never described as a "no gap" result.
 """
 from __future__ import annotations
 
-from datetime import timezone
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 import re
 
 from sqlalchemy import func, select
@@ -29,19 +30,21 @@ STATUS_LABELS = {
     "failed": "Failed",
     "gap_found": "Provisional gap found",
     "no_gap": "Completed · no gap saved",
+    "interrupted": "Interrupted",
 }
 _PRE_INFERENCE_FAILURE = re.compile(r"^\[claim-extraction\] (?:local_preflight_failed|source_validation)")
 
 
-def synchronize_finalized_analysis_set(session: Session, job_id: str) -> list[str]:
-    """Return the analysis set, deriving it only where no autonomous run finalized one.
+def analysis_paper_ids(session: Session, job_id: str) -> list[str]:
+    """Return the analysis set without writing anything.
 
     Only the autonomous orchestrator moves a job out of ``PENDING``. For such a
     job, the ``analysis_selected`` set it finalized is authoritative: a read
     never expands it and never invents one when the run finalized nothing. The
     single exception is a run that extracted claims before selections were
-    recorded (legacy). Manual/legacy ``PENDING`` jobs keep the previous
-    derivation from persisted evidence so the manual endpoints keep working.
+    recorded (legacy). Manual/legacy ``PENDING`` jobs derive the set from
+    persisted evidence. A derived set is computed for display only and is never
+    saved: reads must not change stored selections.
     """
     links = session.scalars(select(ResearchJobPaper).where(ResearchJobPaper.research_job_id == job_id)).all()
     finalized = sorted(link.paper_id for link in links if link.analysis_selected)
@@ -53,17 +56,72 @@ def synchronize_finalized_analysis_set(session: Session, job_id: str) -> list[st
             ModelRun.research_job_id == job_id, ModelRun.agent_role == AgentRole.CLAIM_EXTRACTION).limit(1))
         if ran_analysis is None:
             return []
-    selected = []
+    derived = set(finalized)
     for link in links:
-        has_evidence = bool(session.scalar(select(EvidenceChunk.id).join(SourceDocument).where(
-            SourceDocument.paper_id == link.paper_id).limit(1)))
         # Never select an unavailable candidate; no cross-paper substitution.
-        if has_evidence:
-            link.analysis_selected = True
-            selected.append(link.paper_id)
-    if selected:
-        session.commit()
-    return sorted(selected)
+        if session.scalar(select(EvidenceChunk.id).join(SourceDocument).where(
+                SourceDocument.paper_id == link.paper_id).limit(1)) is not None:
+            derived.add(link.paper_id)
+    return sorted(derived)
+
+
+# --- Run liveness ------------------------------------------------------------
+# Job ids with a live autonomous run in THIS process. In-memory only: it is
+# empty after a restart, which is exactly when a stored "processing" status
+# can be orphaned.
+ACTIVE_RUNS: set[str] = set()
+# A run in another process (for example a script) records model runs or
+# document attempts as it goes, so recent activity still counts as live.
+LIVE_ACTIVITY_WINDOW = timedelta(minutes=10)
+
+
+@contextmanager
+def track_run(job_id: str):
+    ACTIVE_RUNS.add(job_id)
+    try:
+        yield
+    finally:
+        ACTIVE_RUNS.discard(job_id)
+
+
+def _utc(value):
+    if value is None:
+        return None
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
+def last_activity(session: Session, job: ResearchJob):
+    """Newest recorded timestamp of the job, its model runs and its document attempts."""
+    stamps = [job.updated_at, job.created_at]
+    stamps += list(session.execute(select(func.max(ModelRun.created_at), func.max(ModelRun.updated_at),
+                                          func.max(ModelRun.started_at), func.max(ModelRun.completed_at))
+                                   .where(ModelRun.research_job_id == job.id)).one())
+    stamps += list(session.execute(select(func.max(DocumentProcessingAttempt.started_at), func.max(DocumentProcessingAttempt.completed_at))
+                                   .where(DocumentProcessingAttempt.research_job_id == job.id)).one())
+    stamps = [_utc(value) for value in stamps if value is not None]
+    return max(stamps) if stamps else None
+
+
+def run_state(session: Session, job: ResearchJob | None, now: datetime | None = None) -> dict | None:
+    """Liveness of a job whose stored status is processing (None otherwise). Never writes.
+
+    "interrupted" means: this process has no active run for the job and nothing
+    has been recorded for it within LIVE_ACTIVITY_WINDOW.
+    """
+    if job is None or job.status != JobStatus.PROCESSING:
+        return None
+    last = last_activity(session, job)
+    now = _utc(now) if now is not None else datetime.now(timezone.utc)
+    last_iso = last.isoformat() if last else None
+    if job.id in ACTIVE_RUNS:
+        return {"state": "running", "last_update": last_iso, "message": None}
+    if last is not None and now - last < LIVE_ACTIVITY_WINDOW:
+        return {"state": "running", "last_update": last_iso, "message": None}
+    last_text = last.strftime("%Y-%m-%d %H:%M UTC") if last else "an unknown time"
+    return {"state": "interrupted", "last_update": last_iso,
+            "message": (f"The run stopped unexpectedly: this server has no active run for this job and nothing has "
+                        f"been recorded since {last_text}. Saved work is kept; the run was not resumed or retried "
+                        "automatically.")}
 
 
 def _plural(count: int, singular: str, plural: str | None = None) -> str:
@@ -75,23 +133,26 @@ def _stage(status: str, processing: str, measure: str, detail: str | None) -> di
 
 
 def project(session: Session, job_id: str) -> dict:
-    selected = synchronize_finalized_analysis_set(session, job_id)
+    selected = analysis_paper_ids(session, job_id)
+    selected_set = set(selected)
     job = session.get(ResearchJob, job_id)
-    running = job is not None and job.status == JobStatus.PROCESSING
+    run = run_state(session, job)
+    # Stages below are worded for a stored "processing" status; an orphaned run is relabelled at the end.
+    running = run is not None
     links = session.scalars(select(ResearchJobPaper).where(ResearchJobPaper.research_job_id == job_id)).all()
     candidates = len(links)
     n_selected = len(selected)
     evidence_chunks = session.scalar(select(func.count(EvidenceChunk.id)).join(SourceDocument).join(
         ResearchJobPaper, ResearchJobPaper.paper_id == SourceDocument.paper_id).where(
-        ResearchJobPaper.research_job_id == job_id, ResearchJobPaper.analysis_selected.is_(True))) or 0
+        ResearchJobPaper.research_job_id == job_id, ResearchJobPaper.paper_id.in_(selected))) or 0
     claims = session.scalars(select(ExtractedClaim).join(ModelRun).join(
         ResearchJobPaper, ResearchJobPaper.paper_id == ExtractedClaim.paper_id).where(
         ModelRun.research_job_id == job_id, ResearchJobPaper.research_job_id == job_id,
-        ResearchJobPaper.analysis_selected.is_(True))).all()
+        ResearchJobPaper.paper_id.in_(selected))).all()
     assessments = session.scalars(select(AutomatedSemanticAssessment).join(ExtractedClaim).join(ModelRun).join(
         ResearchJobPaper, ResearchJobPaper.paper_id == ExtractedClaim.paper_id).where(
         ModelRun.research_job_id == job_id, ResearchJobPaper.research_job_id == job_id,
-        ResearchJobPaper.analysis_selected.is_(True))).all()
+        ResearchJobPaper.paper_id.in_(selected))).all()
     latest = {}
     for item in sorted(assessments, key=lambda value: (
         value.assessed_at.replace(tzinfo=timezone.utc) if value.assessed_at.tzinfo is None else value.assessed_at
@@ -119,7 +180,7 @@ def project(session: Session, job_id: str) -> dict:
     failed_runs = [run for run in claim_runs if run.outcome_status in {ExtractionOutcomeStatus.FAILED_INFERENCE, ExtractionOutcomeStatus.PARTIAL_ERROR}
                    or (run.outcome_status is None and run.status.value == "failed")]
     pre_inference_failures = sum(bool(link.error_info and _PRE_INFERENCE_FAILURE.match(link.error_info))
-                                 for link in links if link.analysis_selected)
+                                 for link in links if link.paper_id in selected_set)
     failure_categories = sorted({run.error_category or "inference_failed" for run in failed_runs}
                                 | ({"local_preflight_failed"} if pre_inference_failures else set()))
     attempts = {"accepted": accepted_runs, "abstained": abstained_runs,
@@ -216,8 +277,14 @@ def project(session: Session, job_id: str) -> dict:
     else:
         gaps_state = _stage("no_gap", "finished", gap_measure, "Agent 2 completed without a saved provisional gap.")
 
+    stages = {"preparation": preparation, "evidence": evidence, "findings": findings, "gaps": gaps_state}
+    if run is not None and run["state"] == "interrupted":
+        # The stored status is unchanged; only the shown state says the run is no longer alive.
+        for key, stage in stages.items():
+            if stage["status"] == "running":
+                stages[key] = _stage("interrupted", "interrupted", stage["measure"], run["message"])
     return {"analysis_paper_ids": selected, "candidate_count": candidates, "unavailable_candidate_count": candidates - n_selected,
             "evidence_chunk_count": evidence_chunks, "claim_count": len(claims), "assessment_count": len(latest),
             "assessment_statuses": status_counts, "supported_paper_count": len(supported_papers), "provisional_gap_count": gaps,
-            "running": running, "legacy": bool(claims and not semantic_runs),
-            "stages": {"preparation": preparation, "evidence": evidence, "findings": findings, "gaps": gaps_state}}
+            "running": bool(run and run["state"] == "running"), "run_state": run,
+            "legacy": bool(claims and not semantic_runs), "stages": stages}

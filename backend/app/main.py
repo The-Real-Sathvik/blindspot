@@ -31,7 +31,7 @@ from app.services.cloud_inference import CloudBudget, CloudInferenceRouter, Gemi
 from app.services.model_config import AgentModelAssignment, BlindspotModelConfig, InferenceProvider
 from app.services.gap_detection import prepare_packet, run_gap_detection
 from app.services.research_report import build_research_report, render_research_report_pdf
-from app.services.job_state import project as project_job_state, synchronize_finalized_analysis_set
+from app.services.job_state import analysis_paper_ids, project as project_job_state, run_state, track_run
 from app.services.autonomous_research import AutonomousResearchOrchestrator
 from app.schemas.research import DocumentStatus
 
@@ -83,13 +83,15 @@ def create_app(session_factory=None, discovery_factory=None, fulltext_downloader
     def val(x): return x.value if hasattr(x, "value") else x
 
     def job_json(job):
-        return {"id": job.id, "topic": job.topic, "status": val(job.status), "error_info": job.error_info, "created_at": job.created_at, "updated_at": job.updated_at}
+        run = run_state(object_session(job), job)
+        return {"id": job.id, "topic": job.topic, "status": val(job.status), "error_info": job.error_info, "created_at": job.created_at, "updated_at": job.updated_at,
+                "run_state": run["state"] if run else None, "last_update": run["last_update"] if run else None, "run_message": run["message"] if run else None}
 
-    def paper_json(link):
+    def paper_json(link, analysis_ids=None):
         p = link.paper
         url = p.landing_page_url if p.landing_page_url and urlparse(p.landing_page_url).scheme in {"http", "https"} else None
         oa = p.open_access_metadata if isinstance(p.open_access_metadata, dict) else {}
-        return {"id": p.id, "title": p.title, "authors": p.authors, "year": p.publication_year, "source": "OpenAlex + arXiv" if p.openalex_id and p.arxiv_id else ("OpenAlex" if p.openalex_id else ("arXiv" if p.arxiv_id else "Unknown")), "doi": p.doi, "abstract": p.abstract, "landing_page_url": url, "publication_type": p.publication_type, "included": link.included, "analysis_selected": link.analysis_selected, "score": link.relevance_score, "selection_reason": link.decision_reason, "status": val(link.status), "open_access": oa.get('is_oa') if isinstance(oa.get('is_oa'), bool) else None, "document": job_document_state(object_session(link), link.research_job_id, p)}
+        return {"id": p.id, "title": p.title, "authors": p.authors, "year": p.publication_year, "source": "OpenAlex + arXiv" if p.openalex_id and p.arxiv_id else ("OpenAlex" if p.openalex_id else ("arXiv" if p.arxiv_id else "Unknown")), "doi": p.doi, "abstract": p.abstract, "landing_page_url": url, "publication_type": p.publication_type, "included": link.included, "analysis_selected": link.analysis_selected if analysis_ids is None else link.paper_id in analysis_ids, "score": link.relevance_score, "selection_reason": link.decision_reason, "status": val(link.status), "open_access": oa.get('is_oa') if isinstance(oa.get('is_oa'), bool) else None, "document": job_document_state(object_session(link), link.research_job_id, p)}
 
     @app.get("/api/health")
     def health(): return {"status": "ok"}
@@ -172,7 +174,8 @@ def create_app(session_factory=None, discovery_factory=None, fulltext_downloader
                     semantic_assignment=semantic_assignment, gap_assignment=gap_assignment,
                     max_claim_papers=3, max_assessment_claims=3, max_gap_runs=2,
                 )
-            result = factory().run(session, job)
+            with track_run(job.id):
+                result = factory().run(session, job)
             return {"status": result.outcome, "discovery": result.discovery, "processed": result.processed,
                     "evidence_ready": result.evidence_ready, "failed_documents": result.failed_documents,
                     "abstract_available": result.abstract_available, "claim_attempted": result.claim_attempted,
@@ -201,7 +204,8 @@ def create_app(session_factory=None, discovery_factory=None, fulltext_downloader
     def papers(job_id: str, session: Session = Depends(db)):
         job_or_404(session, job_id)
         links = session.scalars(select(ResearchJobPaper).where(ResearchJobPaper.research_job_id == job_id).order_by(ResearchJobPaper.relevance_score.desc(), ResearchJobPaper.id).limit(100)).all()
-        return [paper_json(link) for link in links]
+        analysis_ids = set(analysis_paper_ids(session, job_id))
+        return [paper_json(link, analysis_ids) for link in links]
 
     @app.post("/api/jobs/{job_id}/prepare-shortlist", dependencies=[Depends(require_local_request)])
     def prepare_shortlist(job_id: str, session: Session = Depends(db)):
@@ -235,8 +239,8 @@ def create_app(session_factory=None, discovery_factory=None, fulltext_downloader
     @app.get("/api/jobs/{job_id}/evidence")
     def evidence(job_id: str, session: Session = Depends(db)):
         job_or_404(session, job_id)
-        synchronize_finalized_analysis_set(session, job_id)
-        docs = session.scalars(select(SourceDocument).join(ResearchJobPaper, ResearchJobPaper.paper_id == SourceDocument.paper_id).where(ResearchJobPaper.research_job_id == job_id, ResearchJobPaper.analysis_selected.is_(True)).order_by(SourceDocument.created_at.desc()).limit(100)).all()
+        selected = analysis_paper_ids(session, job_id)
+        docs = session.scalars(select(SourceDocument).join(ResearchJobPaper, ResearchJobPaper.paper_id == SourceDocument.paper_id).where(ResearchJobPaper.research_job_id == job_id, ResearchJobPaper.paper_id.in_(selected)).order_by(SourceDocument.created_at.desc()).limit(100)).all()
         try: excluded = heldout_document_ids()
         except HTTPException: excluded = None
         heldout_hashes = set(session.scalars(select(SourceDocument.content_hash).where(SourceDocument.id.in_(excluded), SourceDocument.content_hash.is_not(None)))) if excluded is not None else set()
@@ -342,8 +346,8 @@ def create_app(session_factory=None, discovery_factory=None, fulltext_downloader
     @app.get("/api/jobs/{job_id}/claims")
     def claims(job_id: str, session: Session = Depends(db)):
         job_or_404(session, job_id)
-        synchronize_finalized_analysis_set(session, job_id)
-        rows = session.scalars(select(ExtractedClaim).join(ModelRun, ExtractedClaim.model_run_id == ModelRun.id).join(ResearchJobPaper, ResearchJobPaper.paper_id == ExtractedClaim.paper_id).where(ModelRun.research_job_id == job_id, ModelRun.agent_role == AgentRole.CLAIM_EXTRACTION, ResearchJobPaper.research_job_id == job_id, ResearchJobPaper.analysis_selected.is_(True)).order_by(ExtractedClaim.created_at.desc()).limit(100)).all()
+        selected = analysis_paper_ids(session, job_id)
+        rows = session.scalars(select(ExtractedClaim).join(ModelRun, ExtractedClaim.model_run_id == ModelRun.id).join(ResearchJobPaper, ResearchJobPaper.paper_id == ExtractedClaim.paper_id).where(ModelRun.research_job_id == job_id, ModelRun.agent_role == AgentRole.CLAIM_EXTRACTION, ResearchJobPaper.research_job_id == job_id, ResearchJobPaper.paper_id.in_(selected)).order_by(ExtractedClaim.created_at.desc()).limit(100)).all()
         automated_rows = session.scalars(select(AutomatedSemanticAssessment).join(ExtractedClaim).join(
             ModelRun, AutomatedSemanticAssessment.model_run_id == ModelRun.id
         ).where(ModelRun.research_job_id == job_id).order_by(AutomatedSemanticAssessment.assessed_at.desc())).all()

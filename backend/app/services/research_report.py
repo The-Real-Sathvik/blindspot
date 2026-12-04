@@ -48,6 +48,7 @@ def build_research_report(session: Session, job_id: str) -> str:
     job = session.get(ResearchJob, job_id)
     if job is None:
         raise ValueError("Research job not found.")
+    analysis_ids = set(workflow["analysis_paper_ids"])
     links = session.scalars(
         select(ResearchJobPaper).where(ResearchJobPaper.research_job_id == job.id)
         .order_by(ResearchJobPaper.included.desc(), ResearchJobPaper.relevance_score.desc(), ResearchJobPaper.paper_id)
@@ -56,7 +57,7 @@ def build_research_report(session: Session, job_id: str) -> str:
         select(ExtractedClaim).join(ModelRun, ExtractedClaim.model_run_id == ModelRun.id)
         .join(ResearchJobPaper, ResearchJobPaper.paper_id == ExtractedClaim.paper_id)
         .where(ModelRun.research_job_id == job.id, ModelRun.agent_role == AgentRole.CLAIM_EXTRACTION,
-               ResearchJobPaper.research_job_id == job.id, ResearchJobPaper.analysis_selected.is_(True))
+               ResearchJobPaper.research_job_id == job.id, ResearchJobPaper.paper_id.in_(analysis_ids))
         .order_by(ExtractedClaim.paper_id, ExtractedClaim.created_at, ExtractedClaim.id)
     ).all()
     gaps = session.scalars(
@@ -89,7 +90,7 @@ def build_research_report(session: Session, job_id: str) -> str:
     else:
         out.extend(f"- {status.replace('_', ' ')}: {count}" for status, count in assessment_statuses.items() if count)
     out.extend(["", "## Analyzed papers", ""])
-    included = [link for link in links if link.analysis_selected]
+    included = [link for link in links if link.paper_id in analysis_ids]
     if not included:
         out.append("No source-verified analysis papers are available; discovery candidates were not treated as analyzed.")
     for link in included:
@@ -98,7 +99,7 @@ def build_research_report(session: Session, job_id: str) -> str:
                     f"  - Selection: {_line(link.decision_reason)}",
                     f"  - DOI: {_line(paper.doi)}"])
 
-    unselected = [link for link in links if not link.analysis_selected]
+    unselected = [link for link in links if link.paper_id not in analysis_ids]
     if unselected:
         out.extend(["", "## Discovery candidates not analyzed", ""])
         out.extend(f"- {_line(link.paper.title)} — no verified full-text evidence was selected for this report." for link in unselected)

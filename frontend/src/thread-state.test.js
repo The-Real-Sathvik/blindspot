@@ -156,3 +156,11 @@ test('API UTC timestamps are not parsed as local time', () => {
   assert.equal(parseTimestamp(null), null);
   assert.equal(parseTimestamp('not a date'), null);
 });
+
+test('an interrupted run is labelled as such, never as running or pending', () => {
+  const stage = {status:'interrupted', processing:'interrupted', measure:'m', detail:'The run stopped unexpectedly.'};
+  const workflow = {analysis_paper_ids:[], stages:{preparation:stage, evidence:{status:'not_eligible'}, findings:{status:'not_eligible'}, gaps:{status:'not_eligible'}}};
+  const state = threadState({details:{workflow, searches:[], runs:[]}, papers:[]});
+  assert.equal(state.states.research, 'interrupted');
+  assert.equal(stateLabel('interrupted'), 'Interrupted');
+});
