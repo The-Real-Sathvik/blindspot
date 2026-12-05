@@ -1,0 +1,173 @@
+"""Typed eligibility, gap anchoring and the comparability gate (deterministic, offline)."""
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+from sqlalchemy import func, select
+
+from app.models.research import (AutomatedProvisionalGap, AutomatedSemanticAssessment, ClaimEvidence, EvidenceChunk, ExtractedClaim, ModelRun,
+    Paper, ResearchJob, ResearchJobPaper, SourceDocument)
+from app.schemas.research import AgentRole, CitationCheckStatus, ClaimType, ExtractionOutcomeStatus, JobStatus, ModelRunStatus, SemanticSupportStatus
+from app.services import claim_extraction_v4 as v4
+from app.services.automated_provisional_gaps import GATE_VERSION, ProvisionalGapResponse, run as run_gap
+from app.services.gap_rules import COMPARABILITY_THRESHOLD, NOT_ANCHORED, comparability
+from app.services.job_state import project
+from app.services.model_config import AgentModelAssignment
+from app.services.ollama_client import InferenceMetrics
+
+FIXTURE = json.loads((Path(__file__).parent / "fixtures" / "comparability_pairs.json").read_text(encoding="utf-8"))
+GAP = AgentModelAssignment(provider="gemini", model_tag="gemini-3.5-flash-lite", output_tokens=512,
+                           gemini_response_mode="plain_text", prompt_template_version="automated-provisional-gap-v2")
+NOW = datetime(2026, 12, 1, tzinfo=timezone.utc)
+L, R, F = ClaimType.LIMITATION, ClaimType.RESULT, ClaimType.FUTURE_DIRECTION
+
+
+def texts(name):
+    return {f"p{i}": " ".join([p["title"], p["abstract"]] + p["claims"]) for i, p in enumerate(FIXTURE[name]["papers"])}
+
+
+def test_comparability_blocks_unrelated_pair_and_passes_rag_papers():
+    drl = comparability(texts("drl"), FIXTURE["drl"]["topic"])
+    assert not drl["passed"] and [pair["score"] for pair in drl["pairs"]] == [0]
+    rag = comparability(texts("rag"), FIXTURE["rag"]["topic"])
+    scores = [pair["score"] for pair in rag["pairs"]]
+    assert rag["passed"] and all(score >= COMPARABILITY_THRESHOLD for score in scores) and sorted(scores) == [3, 3, 4]
+    assert rag["comparable_papers"] == ["p0", "p1", "p2"]
+
+
+class Runner:
+    def __init__(self, choose):
+        self.choose, self.calls = choose, 0
+
+    def generate(self, role, prompt, schema):
+        self.calls += 1
+        support = self.choose()
+        return ProvisionalGapResponse(statement="A bounded comparison remains open.", rationale="The findings differ.",
+                                      uncertainty="Three papers cannot establish novelty.", supporting_evidence_ids=support), InferenceMetrics(0.1, 20, None)
+
+
+def build(session, monkeypatch, fixture, types, *, typed=True):
+    """One job whose papers each have one supported claim of the given type, using fixture titles, abstracts and claims."""
+    job = ResearchJob(topic=FIXTURE[fixture]["topic"], status=JobStatus.COMPLETED)
+    session.add(job); session.flush()
+    records, snapshots = [], {}
+    for index, (paper_text, claim_type) in enumerate(zip(FIXTURE[fixture]["papers"], types)):
+        paper = Paper(title=paper_text["title"], abstract=paper_text["abstract"], authors=[], openalex_id=f"W-rules-{job.id}-{index}", open_access_metadata={})
+        body = paper_text["claims"][0]
+        doc = SourceDocument(paper=paper, document_type="pdf", status="available", content_hash=f"rules-{job.id}-{index}")
+        chunk = EvidenceChunk(source_document=doc, page_number=2, chunk_index=0, start_offset=0, end_offset=len(body), text=body)
+        claim_run = ModelRun(research_job=job, agent_role=AgentRole.CLAIM_EXTRACTION, model_tag="gemini-3.5-flash-lite", model_config={},
+                             prompt_template_version="claim-extraction-v4" if typed else "claim-extraction-v3",
+                             status=ModelRunStatus.SUCCESS, outcome_status=ExtractionOutcomeStatus.CLAIMS_EXTRACTED)
+        claim = ExtractedClaim(paper=paper, model_run=claim_run, claim_type=claim_type, claim_text=body)
+        evidence = ClaimEvidence(claim=claim, evidence_chunk=chunk, quotation_text=body, quote_start_offset=0, quote_end_offset=len(body),
+                                 quotation_status=CitationCheckStatus.VALID, source_location_status=CitationCheckStatus.VALID)
+        review = ModelRun(research_job=job, agent_role=AgentRole.SEMANTIC_REVIEW, model_tag="gemini-3.5-flash-lite", model_config={},
+                          prompt_template_version="automated-semantic-assessment-batch-v1", status=ModelRunStatus.SUCCESS)
+        session.add_all([ResearchJobPaper(research_job=job, paper=paper, included=True, analysis_selected=True, relevance_score=1 - index / 10), evidence, review])
+        session.flush()
+        snapshots[claim.id] = f"snap-{claim.id}"
+        session.add(AutomatedSemanticAssessment(claim=claim, model_run_id=review.id, evidence_snapshot=snapshots[claim.id],
+                                                assessment_status=SemanticSupportStatus.SUPPORTED, rationale="Stated.", uncertainty=None,
+                                                assessment_version="automated-semantic-assessment-batch-v1", assessed_at=NOW))
+        records.append((claim, evidence, chunk))
+    session.commit()
+    monkeypatch.setattr("app.services.automated_provisional_gaps.eligibility", lambda claim: snapshots[claim.id])
+    return job, records
+
+
+def gap_run(session, job, records, runner):
+    return run_gap(session, job_id=job.id, allowed_chunk_ids=frozenset(r[2].id for r in records), assignment=GAP, runner=runner)
+
+
+def gap_stage(session, job):
+    return project(session, job.id)["stages"]["gaps"]
+
+
+def test_untyped_v3_findings_do_not_qualify_and_say_so(session, monkeypatch):
+    job, records = build(session, monkeypatch, "rag", [L, R, R], typed=False)
+    runner = Runner(lambda: [])
+    assert gap_run(session, job, records, runner) == (None, "insufficient_evidence") and runner.calls == 0
+    stage = gap_stage(session, job)
+    assert stage["status"] == "not_eligible" and "only background-type findings" in stage["detail"]
+    assert "not a 'no gap' result" in stage["detail"] and stage["measure"].startswith("0 of 3")
+
+
+def test_an_old_saved_gap_on_untyped_findings_is_not_presented_as_a_finding(session, monkeypatch):
+    job, records = build(session, monkeypatch, "rag", [L, R, R], typed=False)
+    old_run = ModelRun(research_job=job, agent_role=AgentRole.GAP_DETECTION, model_tag="m", model_config={"agent_outcome": "generated"},
+                       prompt_template_version="automated-provisional-gap-v2", status=ModelRunStatus.SUCCESS)
+    session.add(old_run); session.flush()
+    session.add(AutomatedProvisionalGap(research_job_id=job.id, model_run_id=old_run.id, identity_hash="o" * 64, statement="Old gap.",
+                                        rationale="Earlier rules.", uncertainty="Small corpus."))
+    session.commit()
+    stage = gap_stage(session, job)
+    assert stage["status"] == "not_eligible" and "saved under earlier rules is kept for reference" in stage["detail"]
+
+
+def test_typed_findings_without_a_limitation_or_future_direction_cannot_anchor_a_gap(session, monkeypatch):
+    job, records = build(session, monkeypatch, "rag", [R, R, R])
+    runner = Runner(lambda: [])
+    assert gap_run(session, job, records, runner) == (None, "insufficient_evidence") and runner.calls == 0
+    stage = gap_stage(session, job)
+    assert stage["status"] == "not_eligible" and "no supported limitation or future-direction finding" in stage["detail"]
+
+
+def test_unrelated_papers_are_not_comparable_and_no_request_is_made(session, monkeypatch):
+    job, records = build(session, monkeypatch, "drl", [L, R])
+    runner = Runner(lambda: [])
+    assert gap_run(session, job, records, runner) == (None, "not_comparable") and runner.calls == 0
+    gate = session.scalars(select(ModelRun).where(ModelRun.research_job_id == job.id, ModelRun.prompt_template_version == GATE_VERSION)).one()
+    assert gate.model_config["provider"] == "local" and gate.model_config["agent_outcome"] == "not_comparable"  # not a cloud request
+    assert gate.model_config["comparability"]["pairs"][0]["score"] == 0
+    assert gap_run(session, job, records, runner) == (None, "not_comparable")  # resume: same verdict, no duplicate record
+    assert session.scalar(select(func.count(ModelRun.id)).where(ModelRun.prompt_template_version == GATE_VERSION)) == 1
+    stage = gap_stage(session, job)
+    assert stage["status"] == "not_comparable" and stage["label"] == "Not comparable"
+    assert "best pair shares 0; 2 required" in stage["detail"] and "No request was made" in stage["detail"]
+
+
+def test_a_gap_citing_no_limitation_or_future_direction_is_not_saved(session, monkeypatch):
+    job, records = build(session, monkeypatch, "rag", [L, R, R])
+    runner = Runner(lambda: [records[1][1].id, records[2][1].id])  # cites two RESULT findings only
+    assert gap_run(session, job, records, runner) == (None, "not_anchored") and runner.calls == 1
+    assert session.scalar(select(func.count(AutomatedProvisionalGap.id))) == 0
+    run = session.scalars(select(ModelRun).where(ModelRun.research_job_id == job.id, ModelRun.agent_role == AgentRole.GAP_DETECTION)).one()
+    assert run.status == ModelRunStatus.SUCCESS and run.model_config["agent_outcome"] == "abstained"
+    assert run.model_config["abstain_reason"] == NOT_ANCHORED and run.model_config["comparability"]["passed"] is True
+    stage = gap_stage(session, job)
+    assert stage["status"] == "abstained" and "not anchored to a stated limitation or future direction" in stage["detail"]
+
+
+def test_an_anchored_comparable_gap_is_saved(session, monkeypatch):
+    job, records = build(session, monkeypatch, "rag", [L, R, F])
+    runner = Runner(lambda: [records[0][1].id, records[1][1].id])  # limitation + result
+    gap, outcome = gap_run(session, job, records, runner)
+    assert outcome == "generated" and gap is not None and runner.calls == 1
+    stage = gap_stage(session, job)
+    assert stage["status"] == "gap_found" and stage["measure"] == "3 of 3 analyzed papers with a qualifying supported finding (2 required)"
+
+
+def test_a_saved_gap_without_an_anchor_is_shown_as_an_abstention(session, monkeypatch):
+    from app.models.research import AutomatedProvisionalGapReference
+    job, records = build(session, monkeypatch, "rag", [L, R, R])
+    old_run = ModelRun(research_job=job, agent_role=AgentRole.GAP_DETECTION, model_tag="m", model_config={"agent_outcome": "generated"},
+                       prompt_template_version="automated-provisional-gap-v2", status=ModelRunStatus.SUCCESS)
+    session.add(old_run); session.flush()
+    gap = AutomatedProvisionalGap(research_job_id=job.id, model_run_id=old_run.id, identity_hash="u" * 64, statement="Results-only gap.",
+                                  rationale="Two results.", uncertainty="Small corpus.")
+    session.add(gap); session.flush()
+    for claim, evidence, _ in records[1:]:  # cites the two RESULT findings, no limitation
+        assessment = session.scalars(select(AutomatedSemanticAssessment).where(AutomatedSemanticAssessment.claim_id == claim.id)).one()
+        session.add(AutomatedProvisionalGapReference(gap=gap, paper_id=claim.paper_id, claim_id=claim.id, automated_assessment_id=assessment.id,
+                                                     claim_evidence_id=evidence.id, role="supporting"))
+    session.commit()
+    stage = gap_stage(session, job)
+    assert stage["status"] == "abstained" and "not anchored to a stated limitation or future direction" in stage["detail"]
+
+
+def test_v4_claim_limit_is_240_characters():
+    assert v4.MAX_CLAIM_CHARS == 240 and "at most 240 characters" in v4.extraction_prompt([])
+    parsed = v4.parse_gemini_plain_text_response_v4("RESULT | E1 | " + "a" * 240 + "\nRESULT | E2 | " + "b" * 241, v4.ClaimExtractionResponseV4, {})
+    assert [len(line.claim) for line in parsed.lines] == [240, 241]  # the parser keeps both; the run rejects the second

@@ -35,12 +35,13 @@ from app.services.model_runs import ModelRunRecorder
 
 PROMPT_VERSION = "claim-extraction-v4"
 MAX_LINES = 5
-# Token-fit assumption: ~4 characters per English token. A line is
-# "FUTURE_DIRECTION | E8 | " (~24 chars) + a claim of at most 160 chars, i.e.
-# <= ~50 tokens; five lines <= ~250 tokens, well inside the 512-token output cap
+# Token fit: a line is "FUTURE_DIRECTION | E8 | " (~24 chars) + a claim of at
+# most 240 chars. The live trial measured ~42 tokens per line for lines of
+# ~160-200 chars, i.e. ~4.4 chars/token; at the 264-char maximum that is ~60
+# tokens per line, ~300 tokens for five lines, inside the 512-token output cap
 # with MINIMAL thinking. Short labels instead of 67-character hex evidence IDs
 # are what make five lines fit.
-MAX_CLAIM_CHARS = 160
+MAX_CLAIM_CHARS = 240
 MAX_SPANS = 8
 PER_FACET = 2
 FACETS = ("result", "limitation", "method", "future_work")

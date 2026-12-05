@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from app.models.research import (AutomatedProvisionalGap, AutomatedSemanticAssessment, DocumentProcessingAttempt,
     EvidenceChunk, ExtractedClaim, ModelRun, ResearchJob, ResearchJobPaper, SourceDocument)
 from app.schemas.research import AgentRole, ExtractionOutcomeStatus, JobStatus, SemanticSupportStatus
+from app.services.gap_rules import NOT_ANCHORED, anchors, qualifies
 
 STATUS_LABELS = {
     "running": "Running",
@@ -31,6 +32,7 @@ STATUS_LABELS = {
     "gap_found": "Provisional gap found",
     "no_gap": "Completed · no gap saved",
     "interrupted": "Interrupted",
+    "not_comparable": "Not comparable",
 }
 _PRE_INFERENCE_FAILURE = re.compile(r"^\[claim-extraction\] (?:local_preflight_failed|source_validation)")
 
@@ -161,8 +163,17 @@ def project(session: Session, job_id: str) -> dict:
     status_counts = {status.value: 0 for status in SemanticSupportStatus}
     for item in latest.values(): status_counts[item.assessment_status.value] += 1
     supported_papers = {claim.paper_id for claim in claims if latest.get(claim.id) and latest[claim.id].assessment_status is SemanticSupportStatus.SUPPORTED}
+    supported_claims = [claim for claim in claims if latest.get(claim.id) and latest[claim.id].assessment_status is SemanticSupportStatus.SUPPORTED]
+    # Only supported claims of a model-chosen, non-background type qualify a paper (V3 types are untyped).
+    qualifying_papers = {claim.paper_id for claim in supported_claims if qualifies(claim, claim.model_run)}
+    anchor_available = any(anchors(claim, claim.model_run) for claim in supported_claims)
     papers_with_claims = {claim.paper_id for claim in claims}
     gaps = session.scalar(select(func.count(AutomatedProvisionalGap.id)).where(AutomatedProvisionalGap.research_job_id == job_id)) or 0
+    # Saved gaps count as findings only if they cite a supported limitation or future direction (anchoring rule).
+    anchored_gaps = 0
+    for saved_gap in session.scalars(select(AutomatedProvisionalGap).where(AutomatedProvisionalGap.research_job_id == job_id)):
+        cited = [session.get(ExtractedClaim, ref.claim_id) for ref in saved_gap.references if ref.role == "supporting"]
+        anchored_gaps += any(claim is not None and anchors(claim, claim.model_run) for claim in cited)
     semantic_runs = session.scalar(select(func.count(ModelRun.id)).where(ModelRun.research_job_id == job_id, ModelRun.agent_role == AgentRole.SEMANTIC_REVIEW)) or 0
     latest_gap_run = session.scalars(select(ModelRun).where(
         ModelRun.research_job_id == job_id,
@@ -242,26 +253,51 @@ def project(session: Session, job_id: str) -> dict:
     findings["attempts"] = attempts
 
     # --- Stage 5: provisional gaps (Agent 2) --------------------------------
-    gap_measure = f"{len(supported_papers)} of {_plural(n_selected, 'analyzed paper')} with a supported finding (2 required)"
+    gap_measure = f"{len(qualifying_papers)} of {_plural(n_selected, 'analyzed paper')} with a qualifying supported finding (2 required)"
     not_a_no_gap = " This is not a 'no gap' result."
-    if gaps:
+    qualifying_job = len(qualifying_papers) >= 2 and anchor_available
+    saved_note = (f" {_plural(gaps, 'provisional gap')} saved under earlier rules {'is' if gaps == 1 else 'are'} kept for reference "
+                  "but not presented as a finding." if gaps else "")
+    if gaps and qualifying_job and anchored_gaps:
         gaps_state = _stage("gap_found", "finished", gap_measure,
                             f"{_plural(gaps, 'provisional gap')} saved. Provisional — not globally validated.")
     elif upstream_reason is not None:
         gaps_state = _stage("not_eligible", "blocked", gap_measure,
-                            f"Not eligible for gap analysis: {upstream_reason}, so no findings were available.{not_a_no_gap}")
+                            f"Not eligible for gap analysis: {upstream_reason}, so no findings were available.{saved_note}{not_a_no_gap}")
     elif running and latest_gap_run is None:
         gaps_state = _stage("running", "running", gap_measure, "Gap analysis has not finished yet.")
     elif not latest:
         gaps_state = _stage("not_eligible", "blocked", gap_measure,
-                            "Not eligible for gap analysis: automated semantic assessment has not run for the saved findings (legacy run)." + not_a_no_gap)
+                            "Not eligible for gap analysis: automated semantic assessment has not run for the saved findings (legacy run)." + saved_note + not_a_no_gap)
     elif len(supported_papers) < 2:
         verb = "has" if len(supported_papers) == 1 else "have"
         gaps_state = _stage("not_eligible", "blocked", gap_measure,
                             f"Not eligible for gap analysis: {len(supported_papers)} of {_plural(n_selected, 'analyzed paper')} {verb} a supported finding; "
-                            f"supported findings from two distinct papers are required.{not_a_no_gap}")
+                            f"supported findings from two distinct papers are required.{saved_note}{not_a_no_gap}")
+    elif len(qualifying_papers) < 2:
+        verb = "has" if len(qualifying_papers) == 1 else "have"
+        gaps_state = _stage("not_eligible", "blocked", gap_measure,
+                            f"Not eligible for gap analysis: only {len(qualifying_papers)} of {_plural(n_selected, 'analyzed paper')} {verb} a supported "
+                            "result, method, dataset, limitation or future-direction finding; the other supported findings are only "
+                            "background-type findings (findings from the older single-claim extractor carry no reliable type and count as "
+                            f"background).{saved_note}{not_a_no_gap}")
+    elif not anchor_available:
+        gaps_state = _stage("not_eligible", "blocked", gap_measure,
+                            "Not eligible for gap analysis: no supported limitation or future-direction finding exists to anchor a gap."
+                            + saved_note + not_a_no_gap)
+    elif gaps and not anchored_gaps:
+        gaps_state = _stage("abstained", "finished", gap_measure,
+                            "The provisional gap saved earlier is not presented as a finding: it was not anchored to a stated "
+                            "limitation or future direction.")
     elif latest_gap_run is None:
         gaps_state = _stage("not_run", "pending", gap_measure, "Eligible findings exist, but provisional gap detection has not run.")
+    elif latest_gap_run.model_config.get("agent_outcome") == "not_comparable":
+        verdict = latest_gap_run.model_config.get("comparability") or {}
+        best = max((pair.get("score", 0) for pair in verdict.get("pairs", [])), default=0)
+        gaps_state = _stage("not_comparable", "finished", gap_measure,
+                            "Gap analysis was not requested: the papers with qualifying findings do not share enough task, dataset or metric "
+                            f"terms to be compared (best pair shares {best}; {verdict.get('threshold', 2)} required). No request was made."
+                            + not_a_no_gap)
     elif latest_gap_run.status.value == "failed":
         category = latest_gap_run.error_category
         if category == "output_truncated":
@@ -272,8 +308,11 @@ def project(session: Session, job_id: str) -> dict:
             reason = f"Agent 2 failed ({category or 'inference_failed'}); no provisional gap was saved. No automatic retry was made."
         gaps_state = _stage("failed", "failed", gap_measure, reason + not_a_no_gap)
     elif latest_gap_run.model_config.get("agent_outcome") == "abstained":
-        gaps_state = _stage("abstained", "finished", gap_measure,
-                            "Agent 2 abstained because the saved evidence did not support a defensible provisional gap.")
+        if latest_gap_run.model_config.get("abstain_reason") == NOT_ANCHORED:
+            reason = "Agent 2 proposed a gap, but it was not saved: it was not anchored to a stated limitation or future direction."
+        else:
+            reason = "Agent 2 abstained because the saved evidence did not support a defensible provisional gap."
+        gaps_state = _stage("abstained", "finished", gap_measure, reason)
     else:
         gaps_state = _stage("no_gap", "finished", gap_measure, "Agent 2 completed without a saved provisional gap.")
 
@@ -285,6 +324,6 @@ def project(session: Session, job_id: str) -> dict:
                 stages[key] = _stage("interrupted", "interrupted", stage["measure"], run["message"])
     return {"analysis_paper_ids": selected, "candidate_count": candidates, "unavailable_candidate_count": candidates - n_selected,
             "evidence_chunk_count": evidence_chunks, "claim_count": len(claims), "assessment_count": len(latest),
-            "assessment_statuses": status_counts, "supported_paper_count": len(supported_papers), "provisional_gap_count": gaps,
+            "assessment_statuses": status_counts, "supported_paper_count": len(supported_papers), "qualifying_paper_count": len(qualifying_papers), "provisional_gap_count": gaps,
             "running": bool(run and run["state"] == "running"), "run_state": run,
             "legacy": bool(claims and not semantic_runs), "stages": stages}

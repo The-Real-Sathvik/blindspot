@@ -210,12 +210,12 @@ def test_provisional_gap_requires_two_current_supported_papers_and_persists(sess
     session.add(job); session.flush(); records=[]
     for index in range(3):
         paper=Paper(title=f'Paper {index}',authors=[],openalex_id=f'W-gap-{index}',open_access_metadata={})
-        claim_run=ModelRun(research_job=job,agent_role=AgentRole.CLAIM_EXTRACTION,model_tag='gemini-3.5-flash-lite',model_config={},prompt_template_version='v3',status=ModelRunStatus.SUCCESS)
+        claim_run=ModelRun(research_job=job,agent_role=AgentRole.CLAIM_EXTRACTION,model_tag='gemini-3.5-flash-lite',model_config={},prompt_template_version='claim-extraction-v4',status=ModelRunStatus.SUCCESS)
         assessment_run=ModelRun(research_job=job,agent_role=AgentRole.SEMANTIC_REVIEW,model_tag='gemini-3.5-flash-lite',model_config={},prompt_template_version='assessment',status=ModelRunStatus.SUCCESS)
         doc=SourceDocument(paper=paper,document_type='pdf',status='available',content_hash=f'x{index}')
-        text=f'Paper {index} reports a measured result.'
+        text=f'Paper {index} reports retrieval augmented generation accuracy on the HotpotQA benchmark.'
         chunk=EvidenceChunk(source_document=doc,page_number=1,chunk_index=0,start_offset=0,end_offset=len(text),text=text)
-        claim=ExtractedClaim(paper=paper,model_run=claim_run,claim_type=ClaimType.RESULT,claim_text=text)
+        claim=ExtractedClaim(paper=paper,model_run=claim_run,claim_type=ClaimType.LIMITATION if index == 0 else ClaimType.RESULT,claim_text=text)
         evidence=ClaimEvidence(claim=claim,evidence_chunk=chunk,quotation_text=text,quote_start_offset=0,quote_end_offset=len(text),quotation_status=CitationCheckStatus.VALID,source_location_status=CitationCheckStatus.VALID)
         session.add_all([ResearchJobPaper(research_job=job,paper=paper,included=True,analysis_selected=True), claim_run, assessment_run, evidence]); session.flush()
         snapshot='snapshot-'+str(index)
@@ -249,12 +249,12 @@ def test_failed_or_unauthorized_gap_response_is_persisted_as_terminal_failure(se
     session.add(job); session.flush(); records=[]
     for index in range(2):
         paper=Paper(title=f'Paper {index}',authors=[],openalex_id=f'W-terminal-{index}',open_access_metadata={})
-        claim_run=ModelRun(research_job=job,agent_role=AgentRole.CLAIM_EXTRACTION,model_tag='gemini-3.5-flash-lite',model_config={},prompt_template_version='v3',status=ModelRunStatus.SUCCESS)
+        claim_run=ModelRun(research_job=job,agent_role=AgentRole.CLAIM_EXTRACTION,model_tag='gemini-3.5-flash-lite',model_config={},prompt_template_version='claim-extraction-v4',status=ModelRunStatus.SUCCESS)
         assessment_run=ModelRun(research_job=job,agent_role=AgentRole.SEMANTIC_REVIEW,model_tag='gemini-3.5-flash-lite',model_config={},prompt_template_version='assessment',status=ModelRunStatus.SUCCESS)
         doc=SourceDocument(paper=paper,document_type='pdf',status='available',content_hash=f'terminal-{index}')
-        text=f'Paper {index} reports a supported result.'
+        text=f'Paper {index} reports retrieval augmented generation accuracy on the HotpotQA benchmark.'
         chunk=EvidenceChunk(source_document=doc,page_number=1,chunk_index=0,start_offset=0,end_offset=len(text),text=text)
-        claim=ExtractedClaim(paper=paper,model_run=claim_run,claim_type=ClaimType.RESULT,claim_text=text)
+        claim=ExtractedClaim(paper=paper,model_run=claim_run,claim_type=ClaimType.LIMITATION if index == 0 else ClaimType.RESULT,claim_text=text)
         evidence=ClaimEvidence(claim=claim,evidence_chunk=chunk,quotation_text=text,quote_start_offset=0,quote_end_offset=len(text),quotation_status=CitationCheckStatus.VALID,source_location_status=CitationCheckStatus.VALID)
         session.add_all([ResearchJobPaper(research_job=job,paper=paper,included=True,analysis_selected=True),claim_run,assessment_run,evidence]);session.flush()
         snapshot=f'terminal-snapshot-{index}'
@@ -294,13 +294,13 @@ def test_provisional_gap_persistence_rejects_same_job_non_selected_paper(session
     records=[]
     for index in range(3):
         paper=Paper(title=f'Paper {index}',authors=[],openalex_id=f'W-selected-{index}',open_access_metadata={})
-        claim_run=ModelRun(research_job=job,agent_role=AgentRole.CLAIM_EXTRACTION,model_tag='gemini-3.5-flash-lite',model_config={},prompt_template_version='v3',status=ModelRunStatus.SUCCESS)
+        claim_run=ModelRun(research_job=job,agent_role=AgentRole.CLAIM_EXTRACTION,model_tag='gemini-3.5-flash-lite',model_config={},prompt_template_version='claim-extraction-v4',status=ModelRunStatus.SUCCESS)
         assessment_run=ModelRun(research_job=job,agent_role=AgentRole.SEMANTIC_REVIEW,model_tag='gemini-3.5-flash-lite',model_config={},prompt_template_version='assessment',status=ModelRunStatus.SUCCESS)
         gap_run=ModelRun(research_job=job,agent_role=AgentRole.GAP_DETECTION,model_tag='gemini-3.5-flash-lite',model_config={},prompt_template_version='gap',status=ModelRunStatus.SUCCESS)
         doc=SourceDocument(paper=paper,document_type='pdf',status='available',content_hash=f'selected-x{index}')
-        text=f'Paper {index} reports a supported result.'
+        text=f'Paper {index} reports retrieval augmented generation accuracy on the HotpotQA benchmark.'
         chunk=EvidenceChunk(source_document=doc,page_number=1,chunk_index=0,start_offset=0,end_offset=len(text),text=text)
-        claim=ExtractedClaim(paper=paper,model_run=claim_run,claim_type=ClaimType.RESULT,claim_text=text)
+        claim=ExtractedClaim(paper=paper,model_run=claim_run,claim_type=ClaimType.LIMITATION if index == 0 else ClaimType.RESULT,claim_text=text)
         evidence=ClaimEvidence(claim=claim,evidence_chunk=chunk,quotation_text=text,quote_start_offset=0,quote_end_offset=len(text),quotation_status=CitationCheckStatus.VALID,source_location_status=CitationCheckStatus.VALID)
         link=ResearchJobPaper(research_job=job,paper=paper,included=True,analysis_selected=index < 2)
         session.add_all([link,claim_run,assessment_run,gap_run,evidence]); session.flush()

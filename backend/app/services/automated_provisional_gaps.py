@@ -16,6 +16,9 @@ from app.services.model_runs import ModelRunRecorder
 from app.schemas.research import AgentRole
 from app.services.cloud_inference import CloudConfigurationError, CloudInferenceError, CloudResponseError, cloud_request_size
 from app.services.model_runs import safe_hash
+from app.services.gap_rules import NOT_ANCHORED, anchors, comparability, qualifies, type_is_reliable
+from app.schemas.research import ModelRunStatus
+from datetime import datetime, timezone
 
 VERSION = "automated-provisional-gap-v2"
 _REFERENCE_ID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
@@ -107,9 +110,12 @@ def prepare_packet(session: Session, job_id: str, *, allowed_chunk_ids: frozense
         item={"paper_id":paper.id,"paper_title":paper.title,"year":paper.publication_year,
               "claim_id":claim.id,"assessment_id":assessment.id,"evidence_id":evidence.id,
               "chunk_id":chunk.id,"page":chunk.page_number,"claim":claim.claim_text,"quotation":evidence.quotation_text,
-              "status":assessment.assessment_status.value,"rationale":assessment.rationale,"uncertainty":assessment.uncertainty}
+              "status":assessment.assessment_status.value,"rationale":assessment.rationale,"uncertainty":assessment.uncertainty,
+              "claim_type":claim.claim_type.value,"typed":type_is_reliable(claim_run),
+              "qualifies":qualifies(claim, claim_run),"anchors":anchors(claim, claim_run)}
         seen.add(claim.id)
-        if assessment.assessment_status is SemanticSupportStatus.SUPPORTED: support.append(item)
+        # Untyped (V3) or background-type supported claims never qualify a paper for gap analysis.
+        if assessment.assessment_status is SemanticSupportStatus.SUPPORTED and item["qualifies"]: support.append(item)
         elif assessment.assessment_status in {SemanticSupportStatus.PARTIALLY_SUPPORTED, SemanticSupportStatus.CONTRADICTED}: counter.append(item)
     return AutomatedPacket(tuple(support), tuple(counter))
 
@@ -151,15 +157,16 @@ def prompt_for(packet: AutomatedPacket) -> str:
     """Request one concise gap using exact database evidence IDs only."""
     data = {
         "supporting": [{"paper_id": item["paper_id"], "paper_title": item["paper_title"], "year": item["year"],
-                        "evidence_id": item["evidence_id"],
+                        "evidence_id": item["evidence_id"], "type": item["claim_type"] if item.get("typed") else "untyped",
                         "claim": item["claim"], "quotation": item["quotation"]} for item in packet.supporting],
         "counterevidence": [{"paper_id": item["paper_id"], "paper_title": item["paper_title"], "year": item["year"],
-                             "evidence_id": item["evidence_id"],
+                             "evidence_id": item["evidence_id"], "type": item["claim_type"] if item.get("typed") else "untyped",
                              "claim": item["claim"], "quotation": item["quotation"]} for item in packet.counterevidence],
     }
     return ("Compare only the supplied source-grounded findings. Return at most one possible research gap; "
             "never claim global novelty. Do not invent citations, paper names, quotations or pages. "
-            "Use exactly two SUPPORTING evidence_id values from distinct papers and only supplied IDs. "
+            "Use exactly two SUPPORTING evidence_id values from distinct papers and only supplied IDs; "
+            "at least one of them must be a finding of type limitation or future_direction. "
             "Use up to two COUNTEREVIDENCE IDs, or NONE. If no defensible gap exists, return exactly ABSTAIN. "
             "Otherwise return exactly five lines:\n"
             "GAP: <one concise possible research gap, at most 280 characters>\n"
@@ -225,10 +232,48 @@ def fit_packet(packet: AutomatedPacket, assignment: AgentModelAssignment) -> Aut
     return AutomatedPacket(tuple(supporting), tuple(counter))
 
 
+GATE_VERSION = "automated-provisional-gap-gate-v1"
+
+
+def _comparability_verdict(session: Session, job_id: str, packet: AutomatedPacket) -> dict:
+    """Deterministic comparability of the papers Agent 2 would receive (title, abstract and their packet claims)."""
+    job = session.get(ResearchJob, job_id)
+    texts = {}
+    for item in packet.supporting + packet.counterevidence:
+        if item["paper_id"] not in texts:
+            paper = session.get(Paper, item["paper_id"])
+            texts[item["paper_id"]] = [paper.title or "", paper.abstract or ""]
+        texts[item["paper_id"]].append(item["claim"])
+    return comparability({paper_id: " ".join(parts) for paper_id, parts in texts.items()}, job.topic if job else "")
+
+
+def _record_not_comparable(session: Session, job_id: str, verdict: dict) -> None:
+    """Record a blocked gap attempt locally. No provider is contacted and no cloud budget is used."""
+    reference = json.dumps({"job_id": job_id, "version": GATE_VERSION, "verdict": verdict}, sort_keys=True, separators=(",", ":"))
+    if session.scalar(select(ModelRun.id).where(ModelRun.research_job_id == job_id, ModelRun.prompt_template_version == GATE_VERSION,
+                                                 ModelRun.input_reference_hash == safe_hash(reference)).limit(1)) is None:
+        now = datetime.now(timezone.utc)
+        session.add(ModelRun(research_job_id=job_id, agent_role=AgentRole.GAP_DETECTION, model_tag="deterministic-comparability-gate",
+                             model_config={"provider": "local", "agent_outcome": "not_comparable", "comparability": verdict},
+                             prompt_template_version=GATE_VERSION, input_reference_hash=safe_hash(reference),
+                             status=ModelRunStatus.SUCCESS, started_at=now, completed_at=now))
+    session.commit()
+
+
 def run(session: Session, *, job_id: str, allowed_chunk_ids: frozenset[str], assignment: AgentModelAssignment, runner):
     """Run the automated-only Agent 2 path. It never reads human reviews."""
     packet = fit_packet(prepare_packet(session, job_id, allowed_chunk_ids=allowed_chunk_ids), assignment)
-    if not packet.eligible:
+    if not packet.eligible or not any(item["anchors"] for item in packet.supporting):
+        # Fewer than two qualifying papers, or nothing that could anchor a gap: no request is made.
+        return None, "insufficient_evidence"
+    verdict = _comparability_verdict(session, job_id, packet)
+    if not verdict["passed"]:
+        _record_not_comparable(session, job_id, verdict)
+        return None, "not_comparable"
+    keep = set(verdict["comparable_papers"])
+    packet = AutomatedPacket(tuple(i for i in packet.supporting if i["paper_id"] in keep),
+                             tuple(i for i in packet.counterevidence if i["paper_id"] in keep))
+    if not packet.eligible or not any(item["anchors"] for item in packet.supporting):
         return None, "insufficient_evidence"
     checkpoint = json.dumps({
         "job_id": job_id,
@@ -260,6 +305,7 @@ def run(session: Session, *, job_id: str, allowed_chunk_ids: frozenset[str], ass
     recorder = ModelRunRecorder()
     record = recorder.start(session, research_job=job, role=AgentRole.GAP_DETECTION, assignment=assignment,
                             input_reference=checkpoint)
+    record.model_config = {**record.model_config, "comparability": verdict}
     session.commit()
     metrics = None
     try:
@@ -271,6 +317,12 @@ def run(session: Session, *, job_id: str, allowed_chunk_ids: frozenset[str], ass
             session.commit()
             return None, "abstained"
         references = _resolve_references(response, packet)
+        anchor_ids = {item["evidence_id"] for item in packet.supporting if item["anchors"]}
+        if not any(ref["role"] == "supporting" and ref["evidence_id"] in anchor_ids for ref in references):
+            recorder.succeed(record, output=response.model_dump_json(), metrics=metrics)
+            record.model_config = {**record.model_config, "agent_outcome": "abstained", "abstain_reason": NOT_ANCHORED}
+            session.commit()
+            return None, "not_anchored"
         gap = persist(session, job_id=job_id, model_run_id=record.id, allowed_chunk_ids=allowed_chunk_ids, statement=response.statement,
                       rationale=response.rationale, uncertainty=response.uncertainty, references=references)
     except Exception as error:

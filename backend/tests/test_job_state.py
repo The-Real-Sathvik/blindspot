@@ -1,6 +1,8 @@
 """Regression tests for the authoritative job-state projection and report agreement."""
 from datetime import datetime, timedelta, timezone
 
+from sqlalchemy import select
+
 from app.models.research import (AutomatedProvisionalGap, AutomatedSemanticAssessment, ClaimEvidence, EvidenceChunk,
     ExtractedClaim, ModelRun, Paper, ResearchJob, ResearchJobPaper, SourceDocument)
 from app.schemas.research import (AgentRole, CitationCheckStatus, ClaimType, ExtractionOutcomeStatus, JobStatus,
@@ -32,9 +34,10 @@ def _run(session, job, role, *, status=ModelRunStatus.SUCCESS, outcome=None, con
     return run
 
 
-def _claim(session, job, paper, chunk, *, assessment=None, assessed_at=NOW):
-    run = _run(session, job, AgentRole.CLAIM_EXTRACTION, outcome=ExtractionOutcomeStatus.CLAIMS_EXTRACTED)
-    claim = ExtractedClaim(paper=paper, model_run=run, claim_type=ClaimType.RESULT, claim_text=chunk.text)
+def _claim(session, job, paper, chunk, *, assessment=None, assessed_at=NOW, claim_type=ClaimType.RESULT, version="v"):
+    # Default: an untyped claim (like V3, whose stored type is a transport default). Pass version="claim-extraction-v4" for typed claims.
+    run = _run(session, job, AgentRole.CLAIM_EXTRACTION, outcome=ExtractionOutcomeStatus.CLAIMS_EXTRACTED, version=version)
+    claim = ExtractedClaim(paper=paper, model_run=run, claim_type=claim_type, claim_text=chunk.text)
     session.add(ClaimEvidence(claim=claim, evidence_chunk=chunk, quotation_text=chunk.text, quote_start_offset=0,
                               quote_end_offset=len(chunk.text), quotation_status=CitationCheckStatus.VALID,
                               source_location_status=CitationCheckStatus.VALID))
@@ -66,7 +69,9 @@ def _supported_pair(session, topic):
     job = _job(session, topic)
     for index in range(2):
         paper, chunk, _ = _paper(session, job, index)
-        _claim(session, job, paper, chunk, assessment=SemanticSupportStatus.SUPPORTED)
+        # Typed V4 findings; the first is a limitation so a gap can be anchored.
+        _claim(session, job, paper, chunk, assessment=SemanticSupportStatus.SUPPORTED, version="claim-extraction-v4",
+               claim_type=ClaimType.LIMITATION if index == 0 else ClaimType.RESULT)
     return job
 
 
@@ -133,11 +138,11 @@ def test_one_supported_paper_is_not_eligible_with_a_measured_explanation(session
     job = _job(session, "one supported")
     for index, status in enumerate((SemanticSupportStatus.SUPPORTED, SemanticSupportStatus.PARTIALLY_SUPPORTED)):
         paper, chunk, _ = _paper(session, job, index)
-        _claim(session, job, paper, chunk, assessment=status)
+        _claim(session, job, paper, chunk, assessment=status, version="claim-extraction-v4")
     session.commit()
     gaps = project(session, job.id)["stages"]["gaps"]
     assert gaps["status"] == "not_eligible"
-    assert gaps["measure"] == "1 of 2 analyzed papers with a supported finding (2 required)"
+    assert gaps["measure"] == "1 of 2 analyzed papers with a qualifying supported finding (2 required)"
     assert "1 of 2 analyzed papers has a supported finding" in gaps["detail"]
 
 
@@ -148,8 +153,17 @@ def test_gap_outcomes_failed_abstained_found_and_running(session):
     _gap_run(session, abstained, config={"agent_outcome": "abstained"})
     found = _supported_pair(session, "gap found")
     run = _gap_run(session, found, config={"agent_outcome": "generated"})
-    session.add(AutomatedProvisionalGap(research_job_id=found.id, model_run_id=run.id, identity_hash="h" * 64,
-                                        statement="A provisional gap.", rationale="Because.", uncertainty="Small corpus."))
+    saved = AutomatedProvisionalGap(research_job_id=found.id, model_run_id=run.id, identity_hash="h" * 64,
+                                    statement="A provisional gap.", rationale="Because.", uncertainty="Small corpus.")
+    session.add(saved); session.flush()
+    # A saved gap counts only when it cites a supported limitation or future direction (anchoring rule).
+    from app.models.research import AutomatedProvisionalGapReference
+    limitation = session.scalars(select(ExtractedClaim).join(ModelRun).where(ModelRun.research_job_id == found.id,
+                                                                          ExtractedClaim.claim_type == ClaimType.LIMITATION)).one()
+    session.add(AutomatedProvisionalGapReference(gap=saved, paper_id=limitation.paper_id, claim_id=limitation.id,
+                                                 automated_assessment_id=session.scalars(select(AutomatedSemanticAssessment.id).where(
+                                                     AutomatedSemanticAssessment.claim_id == limitation.id)).one(),
+                                                 claim_evidence_id=limitation.evidence_links[0].id, role="supporting"))
     running = _supported_pair(session, "gap running")
     running.status = JobStatus.PROCESSING
     session.commit()
