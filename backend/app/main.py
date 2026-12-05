@@ -31,6 +31,7 @@ from app.services.cloud_inference import CloudBudget, CloudInferenceRouter, Gemi
 from app.services.model_config import AgentModelAssignment, BlindspotModelConfig, InferenceProvider
 from app.services.gap_detection import prepare_packet, run_gap_detection
 from app.services.research_report import build_research_report, render_research_report_pdf
+from app.services.job_budget import remaining_cloud_budget
 from app.services.job_state import analysis_paper_ids, project as project_job_state, run_state, track_run
 from app.services.autonomous_research import AutonomousResearchOrchestrator
 from app.schemas.research import DocumentStatus
@@ -133,26 +134,7 @@ def create_app(session_factory=None, discovery_factory=None, fulltext_downloader
             if orchestrator_factory:
                 factory = orchestrator_factory
             else:
-                previous_runs = session.scalars(select(ModelRun).where(ModelRun.research_job_id == job.id)).all()
-                cloud_runs = []
-                for previous in previous_runs:
-                    config = previous.model_config if isinstance(previous.model_config, dict) else {}
-                    if config.get("provider") not in {"gemini", "groq", "openrouter"}:
-                        continue
-                    if previous.error_category in {"CloudInputLimitError", "CloudConfigurationError"}:
-                        continue
-                    if previous.error_category == "CloudQuotaError" and not config.get("http_diagnostics"):
-                        continue
-                    cloud_runs.append(previous)
-                requests_remaining = 8 - len(cloud_runs)
-                output_tokens_reserved = sum(
-                    run.model_config.get("output_tokens", 0)
-                    for run in cloud_runs
-                    if isinstance(run.model_config, dict)
-                    and type(run.model_config.get("output_tokens", 0)) is int
-                    and run.model_config.get("output_tokens", 0) > 0
-                )
-                output_tokens_remaining = 4096 - output_tokens_reserved
+                requests_remaining, output_tokens_remaining = remaining_cloud_budget(session, job.id)
                 if requests_remaining <= 0 or output_tokens_remaining < 512:
                     raise HTTPException(409, "This job has exhausted its shared eight-request or 4096-output-token cloud budget.")
                 settings = load_cloud_inference_settings()

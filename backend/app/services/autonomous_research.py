@@ -77,6 +77,25 @@ class AutonomousResearchOrchestrator:
         self.max_gap_runs = max_gap_runs
         self.max_recovery_papers = max_recovery_papers
 
+    def run_gap_stage(self, session: Session, job: ResearchJob) -> str | None:
+        """Agent 2 over the finalized analysis set. Used by run() and by the gap-only script, so both record identically."""
+        if self.claim_runner is None or self.gap_assignment is None or not self.max_gap_runs:
+            return None
+        allowed = frozenset(session.scalars(select(EvidenceChunk.id).join(SourceDocument)
+            .join(ResearchJobPaper, ResearchJobPaper.paper_id == SourceDocument.paper_id)
+            .where(ResearchJobPaper.research_job_id == job.id, ResearchJobPaper.analysis_selected.is_(True))).all())
+        try:
+            if session.in_transaction():
+                session.commit()
+            _gap, outcome = run_provisional_gap(
+                session, job_id=job.id, allowed_chunk_ids=allowed,
+                assignment=self.gap_assignment, runner=self.claim_runner)
+            session.commit()
+            return outcome
+        except Exception:
+            session.rollback()
+            return "failed"
+
     def run(self, session: Session, job: ResearchJob) -> AutonomousRunResult:
         job.status = JobStatus.PROCESSING
         session.commit()  # accepted work survives a process interruption
@@ -357,21 +376,7 @@ class AutonomousResearchOrchestrator:
                     session.rollback()
                     assessment_failed += 1
 
-        provisional_gap_outcome = None
-        if self.claim_runner is not None and self.gap_assignment is not None and self.max_gap_runs:
-            allowed = frozenset(session.scalars(select(EvidenceChunk.id).join(SourceDocument)
-                .join(ResearchJobPaper, ResearchJobPaper.paper_id == SourceDocument.paper_id)
-                .where(ResearchJobPaper.research_job_id == job.id, ResearchJobPaper.analysis_selected.is_(True))).all())
-            try:
-                if session.in_transaction():
-                    session.commit()
-                _gap, provisional_gap_outcome = run_provisional_gap(
-                    session, job_id=job.id, allowed_chunk_ids=allowed,
-                    assignment=self.gap_assignment, runner=self.claim_runner)
-                session.commit()
-            except Exception:
-                session.rollback()
-                provisional_gap_outcome = "failed"
+        provisional_gap_outcome = self.run_gap_stage(session, job)
 
         job = session.get(ResearchJob, job.id)
         if evidence_ready:
