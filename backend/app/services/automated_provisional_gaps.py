@@ -215,7 +215,11 @@ def fit_packet(packet: AutomatedPacket, assignment: AgentModelAssignment) -> Aut
         by_paper = {}
         for item in items:
             by_paper.setdefault(item["paper_id"], []).append(item)
-        queues, ordered = list(by_paper.values()), []
+        # Anchor findings (supported limitation / future direction) first, within each paper and across
+        # papers, so trimming never drops every anchor while one exists (stable order otherwise).
+        queues = [sorted(queue, key=lambda item: not item.get("anchors")) for queue in by_paper.values()]
+        queues.sort(key=lambda queue: not any(item.get("anchors") for item in queue))
+        ordered = []
         while any(queues):
             for queue in queues:
                 if queue:

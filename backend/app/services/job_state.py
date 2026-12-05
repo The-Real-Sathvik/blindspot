@@ -278,12 +278,13 @@ def project(session: Session, job_id: str) -> dict:
         verb = "has" if len(qualifying_papers) == 1 else "have"
         gaps_state = _stage("not_eligible", "blocked", gap_measure,
                             f"Not eligible for gap analysis: only {len(qualifying_papers)} of {_plural(n_selected, 'analyzed paper')} {verb} a supported "
-                            "result, method, dataset, limitation or future-direction finding; the other supported findings are only "
-                            "background-type findings (findings from the older single-claim extractor carry no reliable type and count as "
-                            f"background).{saved_note}{not_a_no_gap}")
+                            "result, method, dataset, limitation or future-direction finding; the other supported findings have no recorded "
+                            f"type (the older single-claim extractor did not record one).{saved_note}{not_a_no_gap}")
     elif not anchor_available:
-        gaps_state = _stage("not_eligible", "blocked", gap_measure,
-                            "Not eligible for gap analysis: no supported limitation or future-direction finding exists to anchor a gap."
+        # A legitimate rule skipped the request: shown as an abstention with its reason, never as "Not run".
+        gaps_state = _stage("abstained", "finished", gap_measure,
+                            f"No supported limitation or future direction to anchor a gap: {len(qualifying_papers)} papers have qualifying "
+                            "findings, but none is a supported limitation or future-direction finding, so no gap request was made."
                             + saved_note + not_a_no_gap)
     elif gaps and not anchored_gaps:
         gaps_state = _stage("abstained", "finished", gap_measure,
@@ -294,9 +295,9 @@ def project(session: Session, job_id: str) -> dict:
     elif latest_gap_run.model_config.get("agent_outcome") == "not_comparable":
         verdict = latest_gap_run.model_config.get("comparability") or {}
         best = max((pair.get("score", 0) for pair in verdict.get("pairs", [])), default=0)
-        gaps_state = _stage("not_comparable", "finished", gap_measure,
-                            "Gap analysis was not requested: the papers with qualifying findings do not share enough task, dataset or metric "
-                            f"terms to be compared (best pair shares {best}; {verdict.get('threshold', 2)} required). No request was made."
+        gaps_state = _stage("abstained", "finished", gap_measure,
+                            "Not comparable: the papers share too few task, dataset or metric terms "
+                            f"(best pair shares {best}; {verdict.get('threshold', 2)} required), so no gap request was made."
                             + not_a_no_gap)
     elif latest_gap_run.status.value == "failed":
         category = latest_gap_run.error_category

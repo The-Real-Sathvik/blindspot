@@ -90,7 +90,7 @@ def test_untyped_v3_findings_do_not_qualify_and_say_so(session, monkeypatch):
     runner = Runner(lambda: [])
     assert gap_run(session, job, records, runner) == (None, "insufficient_evidence") and runner.calls == 0
     stage = gap_stage(session, job)
-    assert stage["status"] == "not_eligible" and "only background-type findings" in stage["detail"]
+    assert stage["status"] == "not_eligible" and "have no recorded type" in stage["detail"]
     assert "not a 'no gap' result" in stage["detail"] and stage["measure"].startswith("0 of 3")
 
 
@@ -111,7 +111,7 @@ def test_typed_findings_without_a_limitation_or_future_direction_cannot_anchor_a
     runner = Runner(lambda: [])
     assert gap_run(session, job, records, runner) == (None, "insufficient_evidence") and runner.calls == 0
     stage = gap_stage(session, job)
-    assert stage["status"] == "not_eligible" and "no supported limitation or future-direction finding" in stage["detail"]
+    assert stage["status"] == "abstained" and stage["detail"].startswith("No supported limitation or future direction to anchor a gap")
 
 
 def test_unrelated_papers_are_not_comparable_and_no_request_is_made(session, monkeypatch):
@@ -124,8 +124,8 @@ def test_unrelated_papers_are_not_comparable_and_no_request_is_made(session, mon
     assert gap_run(session, job, records, runner) == (None, "not_comparable")  # resume: same verdict, no duplicate record
     assert session.scalar(select(func.count(ModelRun.id)).where(ModelRun.prompt_template_version == GATE_VERSION)) == 1
     stage = gap_stage(session, job)
-    assert stage["status"] == "not_comparable" and stage["label"] == "Not comparable"
-    assert "best pair shares 0; 2 required" in stage["detail"] and "No request was made" in stage["detail"]
+    assert stage["status"] == "abstained" and stage["detail"].startswith("Not comparable: the papers share too few task, dataset or metric terms")
+    assert "best pair shares 0; 2 required" in stage["detail"] and "no gap request was made" in stage["detail"]
 
 
 def test_a_gap_citing_no_limitation_or_future_direction_is_not_saved(session, monkeypatch):
@@ -171,3 +171,48 @@ def test_v4_claim_limit_is_240_characters():
     assert v4.MAX_CLAIM_CHARS == 240 and "at most 240 characters" in v4.extraction_prompt([])
     parsed = v4.parse_gemini_plain_text_response_v4("RESULT | E1 | " + "a" * 240 + "\nRESULT | E2 | " + "b" * 241, v4.ClaimExtractionResponseV4, {})
     assert [len(line.claim) for line in parsed.lines] == [240, 241]  # the parser keeps both; the run rejects the second
+
+
+def test_packet_trimming_keeps_an_anchor_when_many_claims_do_not_fit(session, monkeypatch):
+    """Regression (job 7debf9fc): 15 supported claims were trimmed to one RESULT claim per paper,
+    dropping every limitation/future-direction anchor, so Agent 2 silently returned without a request."""
+    from app.services.automated_provisional_gaps import AutomatedPacket, fit_packet, prepare_packet
+    papers = FIXTURE["rag"]["papers"]
+    job = ResearchJob(topic=FIXTURE["rag"]["topic"], status=JobStatus.COMPLETED)
+    session.add(job); session.flush()
+    records, snapshots = [], {}
+    long_tail = " The evaluation covers several domain-specific retrieval augmented generation settings in detail."
+    for index, paper_text in enumerate(papers):
+        paper = Paper(title=paper_text["title"], abstract=paper_text["abstract"], authors=[], openalex_id=f"W-trim-{job.id}-{index}", open_access_metadata={})
+        doc = SourceDocument(paper=paper, document_type="pdf", status="available", content_hash=f"trim-{job.id}-{index}")
+        session.add(ResearchJobPaper(research_job=job, paper=paper, included=True, analysis_selected=True, relevance_score=1 - index / 10))
+        review = ModelRun(research_job=job, agent_role=AgentRole.SEMANTIC_REVIEW, model_tag="gemini-3.5-flash-lite", model_config={},
+                          prompt_template_version="automated-semantic-assessment-batch-v1", status=ModelRunStatus.SUCCESS)
+        session.add(review); session.flush()
+        for number, claim_type in enumerate([R, R, R, R, L if index == 0 else F]):  # anchors listed last, as in the real job
+            body = f"Finding {number} of {paper_text['title'][:40]}." + long_tail
+            chunk = EvidenceChunk(source_document=doc, page_number=2, chunk_index=number, start_offset=0, end_offset=len(body), text=body)
+            claim_run = ModelRun(research_job=job, agent_role=AgentRole.CLAIM_EXTRACTION, model_tag="gemini-3.5-flash-lite", model_config={},
+                                 prompt_template_version="claim-extraction-v4", status=ModelRunStatus.SUCCESS,
+                                 outcome_status=ExtractionOutcomeStatus.CLAIMS_EXTRACTED)
+            claim = ExtractedClaim(paper=paper, model_run=claim_run, claim_type=claim_type, claim_text=body)
+            evidence = ClaimEvidence(claim=claim, evidence_chunk=chunk, quotation_text=body, quote_start_offset=0, quote_end_offset=len(body),
+                                     quotation_status=CitationCheckStatus.VALID, source_location_status=CitationCheckStatus.VALID)
+            session.add(evidence); session.flush()
+            snapshots[claim.id] = f"snap-{claim.id}"
+            session.add(AutomatedSemanticAssessment(claim=claim, model_run_id=review.id, evidence_snapshot=snapshots[claim.id],
+                                                    assessment_status=SemanticSupportStatus.SUPPORTED, rationale="Stated.", uncertainty=None,
+                                                    assessment_version="automated-semantic-assessment-batch-v1", assessed_at=NOW))
+            records.append((claim, evidence, chunk))
+    session.commit()
+    monkeypatch.setattr("app.services.automated_provisional_gaps.eligibility", lambda claim: snapshots[claim.id])
+    allowed = frozenset(r[2].id for r in records)
+    packet = prepare_packet(session, job.id, allowed_chunk_ids=allowed)
+    fitted = fit_packet(packet, GAP)
+    assert len(packet.supporting) == 15 and len(fitted.supporting) < 15  # trimming happens
+    assert any(item["anchors"] for item in fitted.supporting) and fitted.eligible
+    anchor = next(item for item in fitted.supporting if item["anchors"])
+    other = next(item for item in fitted.supporting if item["paper_id"] != anchor["paper_id"])
+    runner = Runner(lambda: [anchor["evidence_id"], other["evidence_id"]])
+    gap, outcome = gap_run(session, job, records, runner)
+    assert runner.calls == 1 and outcome == "generated" and gap is not None
