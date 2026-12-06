@@ -16,9 +16,10 @@ from app.services.model_runs import ModelRunRecorder
 from app.schemas.research import AgentRole
 from app.services.cloud_inference import CloudConfigurationError, CloudInferenceError, CloudResponseError, cloud_request_size
 from app.services.model_runs import safe_hash
-from app.services.gap_rules import NOT_ANCHORED, anchors, comparability, qualifies, type_is_reliable
+from app.services.gap_rules import NOT_ANCHORED, anchors, structured_comparability, qualifies, type_is_reliable
 from app.schemas.research import ModelRunStatus
 from datetime import datetime, timezone
+from app.services.finding_quality import evaluate as evaluate_finding_quality
 
 VERSION = "automated-provisional-gap-v2"
 _REFERENCE_ID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
@@ -104,6 +105,15 @@ def prepare_packet(session: Session, job_id: str, *, allowed_chunk_ids: frozense
             continue
         if evidence.quotation_status != CitationCheckStatus.VALID or evidence.source_location_status != CitationCheckStatus.VALID:
             continue
+        page_chunks = session.scalars(select(EvidenceChunk).where(
+            EvidenceChunk.source_document_id == document.id,
+            EvidenceChunk.page_number == chunk.page_number,
+        ).order_by(EvidenceChunk.chunk_index)).all()
+        quality = evaluate_finding_quality(claim, evidence, chunk, page_chunks)
+        # A source-valid finding may remain visible in findings, while an
+        # ambiguous, vague, or layout-contaminated one cannot decide Agent 2.
+        if not quality.gap_eligible:
+            continue
         try: current = eligibility(claim)
         except Exception: continue
         if current != assessment.evidence_snapshot: continue
@@ -112,7 +122,9 @@ def prepare_packet(session: Session, job_id: str, *, allowed_chunk_ids: frozense
               "chunk_id":chunk.id,"page":chunk.page_number,"claim":claim.claim_text,"quotation":evidence.quotation_text,
               "status":assessment.assessment_status.value,"rationale":assessment.rationale,"uncertainty":assessment.uncertainty,
               "claim_type":claim.claim_type.value,"typed":type_is_reliable(claim_run),
-              "qualifies":qualifies(claim, claim_run),"anchors":anchors(claim, claim_run)}
+              "qualifies":qualifies(claim, claim_run),"anchors":anchors(claim, claim_run),
+              "provenance_valid":quality.provenance_valid,"quality_codes":quality.codes,
+              "context_page":quality.context_page,"context_excerpt":quality.context_excerpt}
         seen.add(claim.id)
         # Untyped (V3) or background-type supported claims never qualify a paper for gap analysis.
         if assessment.assessment_status is SemanticSupportStatus.SUPPORTED and item["qualifies"]: support.append(item)
@@ -240,15 +252,15 @@ GATE_VERSION = "automated-provisional-gap-gate-v1"
 
 
 def _comparability_verdict(session: Session, job_id: str, packet: AutomatedPacket) -> dict:
-    """Deterministic comparability of the papers Agent 2 would receive (title, abstract and their packet claims)."""
+    """Structured deterministic comparability of the papers Agent 2 would receive."""
     job = session.get(ResearchJob, job_id)
-    texts = {}
+    profiles = {}
     for item in packet.supporting + packet.counterevidence:
-        if item["paper_id"] not in texts:
+        if item["paper_id"] not in profiles:
             paper = session.get(Paper, item["paper_id"])
-            texts[item["paper_id"]] = [paper.title or "", paper.abstract or ""]
-        texts[item["paper_id"]].append(item["claim"])
-    return comparability({paper_id: " ".join(parts) for paper_id, parts in texts.items()}, job.topic if job else "")
+            profiles[item["paper_id"]] = {"title": paper.title or "", "abstract": paper.abstract or "", "findings": []}
+        profiles[item["paper_id"]]["findings"].append(item)
+    return structured_comparability(profiles, job.topic if job else "")
 
 
 def _record_not_comparable(session: Session, job_id: str, verdict: dict) -> None:

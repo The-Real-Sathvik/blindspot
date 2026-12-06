@@ -11,7 +11,7 @@ from app.models.research import (AutomatedProvisionalGap, AutomatedSemanticAsses
 from app.schemas.research import AgentRole, CitationCheckStatus, ClaimType, ExtractionOutcomeStatus, JobStatus, ModelRunStatus, SemanticSupportStatus
 from app.services import claim_extraction_v4 as v4
 from app.services.automated_provisional_gaps import GATE_VERSION, ProvisionalGapResponse, run as run_gap
-from app.services.gap_rules import COMPARABILITY_THRESHOLD, NOT_ANCHORED, comparability
+from app.services.gap_rules import COMPARABILITY_THRESHOLD, NOT_ANCHORED, comparability, structured_comparability
 from app.services.job_state import project
 from app.services.model_config import AgentModelAssignment
 from app.services.ollama_client import InferenceMetrics
@@ -36,6 +36,44 @@ def test_comparability_blocks_unrelated_pair_and_passes_rag_papers():
     assert rag["comparable_papers"] == ["p0", "p1", "p2"]
 
 
+def test_structured_comparability_requires_task_and_evaluation_evidence():
+    same_task = structured_comparability({
+        "a": {"title": "Citation attribution consistency benchmark", "abstract": "We study citation attribution consistency in language models.",
+              "findings": [{"claim_type": "result", "claim": "PolitiFact accuracy was 91%.", "quotation": "PolitiFact accuracy was 91%."}]},
+        "b": {"title": "Citation attribution consistency benchmark", "abstract": "We study citation attribution consistency with a graph method.",
+              "findings": [{"claim_type": "result", "claim": "GossipCop F1 was 88%.", "quotation": "GossipCop F1 was 88%."}]},
+    }, "model evaluation")
+    assert same_task["passed"] and same_task["pairs"][0]["classification"] == "comparable_same_question"
+
+    same_method_different_task = structured_comparability({
+        "a": {"title": "Clinical diagnosis", "abstract": "A clinical diagnosis task.",
+              "findings": [{"claim_type": "methodology", "claim": "We use graph convolution layers.", "quotation": "We use graph convolution layers."}]},
+        "b": {"title": "Road planning", "abstract": "An autonomous road planning task.",
+              "findings": [{"claim_type": "methodology", "claim": "We use graph convolution layers.", "quotation": "We use graph convolution layers."}]},
+    }, "applied graph methods")
+    assert not same_method_different_task["passed"] and same_method_different_task["pairs"][0]["classification"] == "related_not_directly_comparable"
+
+    same_dataset = structured_comparability({
+        "a": {"title": "Fake news detection study", "abstract": "A fake news detection study.",
+              "findings": [{"claim_type": "dataset", "claim": "We evaluate on PolitiFact.", "quotation": "We evaluate on PolitiFact."}]},
+        "b": {"title": "Fake news detection comparison", "abstract": "A fake news detection comparison.",
+              "findings": [{"claim_type": "dataset", "claim": "We evaluate on PolitiFact.", "quotation": "We evaluate on PolitiFact."}]},
+    }, "evaluation")
+    assert same_dataset["passed"] and same_dataset["pairs"][0]["classification"] == "comparable_same_question"
+
+    generic_only = structured_comparability({
+        "a": {"title": "Retrieval augmented generation", "abstract": "A domain specific system.", "findings": []},
+        "b": {"title": "Retrieval augmented generation", "abstract": "A domain specific method.", "findings": []},
+    }, "RAG systems")
+    assert not generic_only["passed"] and generic_only["pairs"][0]["classification"] == "insufficient_information"
+
+    missing_evaluation = structured_comparability({
+        "a": {"title": "Citation attribution consistency benchmark", "abstract": "We study citation attribution consistency in language models.", "findings": []},
+        "b": {"title": "Citation attribution consistency benchmark", "abstract": "We study citation attribution consistency in language models.", "findings": []},
+    }, "model evaluation")
+    assert not missing_evaluation["passed"] and missing_evaluation["pairs"][0]["classification"] == "related_not_directly_comparable"
+
+
 class Runner:
     def __init__(self, choose):
         self.choose, self.calls = choose, 0
@@ -47,14 +85,25 @@ class Runner:
                                       uncertainty="Three papers cannot establish novelty.", supporting_evidence_ids=support), InferenceMetrics(0.1, 20, None)
 
 
-def build(session, monkeypatch, fixture, types, *, typed=True):
+def build(session, monkeypatch, fixture, types, *, typed=True, comparable=False):
     """One job whose papers each have one supported claim of the given type, using fixture titles, abstracts and claims."""
     job = ResearchJob(topic=FIXTURE[fixture]["topic"], status=JobStatus.COMPLETED)
     session.add(job); session.flush()
     records, snapshots = [], {}
     for index, (paper_text, claim_type) in enumerate(zip(FIXTURE[fixture]["papers"], types)):
-        paper = Paper(title=paper_text["title"], abstract=paper_text["abstract"], authors=[], openalex_id=f"W-rules-{job.id}-{index}", open_access_metadata={})
-        body = paper_text["claims"][0]
+        title = (f"Citation attribution consistency evaluation {index}" if comparable else paper_text["title"])
+        abstract = ("We study citation attribution consistency on a shared benchmark." if comparable else paper_text["abstract"])
+        paper = Paper(title=title, abstract=abstract, authors=[], openalex_id=f"W-rules-{job.id}-{index}", open_access_metadata={})
+        if comparable:
+            body = (
+                "A limitation of citation attribution evaluation is scarce benchmark coverage."
+                if claim_type is L else
+                "Future work will evaluate citation attribution consistency on the shared benchmark."
+                if claim_type is F else
+                "The citation attribution model achieved accuracy of 91% on the shared benchmark."
+            )
+        else:
+            body = paper_text["claims"][0]
         doc = SourceDocument(paper=paper, document_type="pdf", status="available", content_hash=f"rules-{job.id}-{index}")
         chunk = EvidenceChunk(source_document=doc, page_number=2, chunk_index=0, start_offset=0, end_offset=len(body), text=body)
         claim_run = ModelRun(research_job=job, agent_role=AgentRole.CLAIM_EXTRACTION, model_tag="gemini-3.5-flash-lite", model_config={},
@@ -83,6 +132,17 @@ def gap_run(session, job, records, runner):
 
 def gap_stage(session, job):
     return project(session, job.id)["stages"]["gaps"]
+
+
+def allow_comparable_pair(monkeypatch):
+    """Keep anchor/persistence tests independent of the comparator's semantics."""
+    monkeypatch.setattr("app.services.automated_provisional_gaps._comparability_verdict",
+                        lambda _session, _job_id, packet: {
+                            "version": "test", "pairs": [],
+                            "comparable_papers": sorted({item["paper_id"] for item in packet.supporting}),
+                            "passed": True,
+                        })
+
 
 
 def test_untyped_v3_findings_do_not_qualify_and_say_so(session, monkeypatch):
@@ -130,6 +190,7 @@ def test_unrelated_papers_are_not_comparable_and_no_request_is_made(session, mon
 
 def test_a_gap_citing_no_limitation_or_future_direction_is_not_saved(session, monkeypatch):
     job, records = build(session, monkeypatch, "rag", [L, R, R])
+    allow_comparable_pair(monkeypatch)
     runner = Runner(lambda: [records[1][1].id, records[2][1].id])  # cites two RESULT findings only
     assert gap_run(session, job, records, runner) == (None, "not_anchored") and runner.calls == 1
     assert session.scalar(select(func.count(AutomatedProvisionalGap.id))) == 0
@@ -142,6 +203,7 @@ def test_a_gap_citing_no_limitation_or_future_direction_is_not_saved(session, mo
 
 def test_an_anchored_comparable_gap_is_saved(session, monkeypatch):
     job, records = build(session, monkeypatch, "rag", [L, R, F])
+    allow_comparable_pair(monkeypatch)
     runner = Runner(lambda: [records[0][1].id, records[1][1].id])  # limitation + result
     gap, outcome = gap_run(session, job, records, runner)
     assert outcome == "generated" and gap is not None and runner.calls == 1
@@ -177,20 +239,25 @@ def test_packet_trimming_keeps_an_anchor_when_many_claims_do_not_fit(session, mo
     """Regression (job 7debf9fc): 15 supported claims were trimmed to one RESULT claim per paper,
     dropping every limitation/future-direction anchor, so Agent 2 silently returned without a request."""
     from app.services.automated_provisional_gaps import AutomatedPacket, fit_packet, prepare_packet
+    allow_comparable_pair(monkeypatch)
     papers = FIXTURE["rag"]["papers"]
     job = ResearchJob(topic=FIXTURE["rag"]["topic"], status=JobStatus.COMPLETED)
     session.add(job); session.flush()
     records, snapshots = [], {}
-    long_tail = " The evaluation covers several domain-specific retrieval augmented generation settings in detail."
+    long_tail = " The citation attribution consistency evaluation reports benchmark accuracy in detail."
     for index, paper_text in enumerate(papers):
-        paper = Paper(title=paper_text["title"], abstract=paper_text["abstract"], authors=[], openalex_id=f"W-trim-{job.id}-{index}", open_access_metadata={})
+        paper = Paper(title=f"Citation attribution consistency evaluation {index}", abstract="We study citation attribution consistency on a shared benchmark.", authors=[], openalex_id=f"W-trim-{job.id}-{index}", open_access_metadata={})
         doc = SourceDocument(paper=paper, document_type="pdf", status="available", content_hash=f"trim-{job.id}-{index}")
         session.add(ResearchJobPaper(research_job=job, paper=paper, included=True, analysis_selected=True, relevance_score=1 - index / 10))
         review = ModelRun(research_job=job, agent_role=AgentRole.SEMANTIC_REVIEW, model_tag="gemini-3.5-flash-lite", model_config={},
                           prompt_template_version="automated-semantic-assessment-batch-v1", status=ModelRunStatus.SUCCESS)
         session.add(review); session.flush()
         for number, claim_type in enumerate([R, R, R, R, L if index == 0 else F]):  # anchors listed last, as in the real job
-            body = f"Finding {number} of {paper_text['title'][:40]}." + long_tail
+            body = ("Future work will evaluate citation attribution consistency on the shared benchmark."
+                    if claim_type is F else
+                    "A limitation of citation attribution evaluation is scarce benchmark coverage."
+                    if claim_type is L else
+                    f"The citation attribution model achieved accuracy of {90 + number}% on the shared benchmark.") + long_tail
             chunk = EvidenceChunk(source_document=doc, page_number=2, chunk_index=number, start_offset=0, end_offset=len(body), text=body)
             claim_run = ModelRun(research_job=job, agent_role=AgentRole.CLAIM_EXTRACTION, model_tag="gemini-3.5-flash-lite", model_config={},
                                  prompt_template_version="claim-extraction-v4", status=ModelRunStatus.SUCCESS,

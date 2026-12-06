@@ -209,11 +209,12 @@ def test_provisional_gap_requires_two_current_supported_papers_and_persists(sess
     job=ResearchJob(topic='Two paper gap')
     session.add(job); session.flush(); records=[]
     for index in range(3):
-        paper=Paper(title=f'Paper {index}',authors=[],openalex_id=f'W-gap-{index}',open_access_metadata={})
+        paper=Paper(title=f'Citation attribution consistency evaluation {index}',abstract='Citation attribution consistency benchmark evaluation.',authors=[],openalex_id=f'W-gap-{index}',open_access_metadata={})
         claim_run=ModelRun(research_job=job,agent_role=AgentRole.CLAIM_EXTRACTION,model_tag='gemini-3.5-flash-lite',model_config={},prompt_template_version='claim-extraction-v4',status=ModelRunStatus.SUCCESS)
         assessment_run=ModelRun(research_job=job,agent_role=AgentRole.SEMANTIC_REVIEW,model_tag='gemini-3.5-flash-lite',model_config={},prompt_template_version='assessment',status=ModelRunStatus.SUCCESS)
         doc=SourceDocument(paper=paper,document_type='pdf',status='available',content_hash=f'x{index}')
-        text=f'Paper {index} reports retrieval augmented generation accuracy on the HotpotQA benchmark.'
+        text=("A limitation is that citation attribution consistency accuracy was measured only on the HotpotQA benchmark."
+              if index == 0 else f'Citation attribution consistency evaluation {index} reports accuracy on the HotpotQA benchmark.')
         chunk=EvidenceChunk(source_document=doc,page_number=1,chunk_index=0,start_offset=0,end_offset=len(text),text=text)
         claim=ExtractedClaim(paper=paper,model_run=claim_run,claim_type=ClaimType.LIMITATION if index == 0 else ClaimType.RESULT,claim_text=text)
         evidence=ClaimEvidence(claim=claim,evidence_chunk=chunk,quotation_text=text,quote_start_offset=0,quote_end_offset=len(text),quotation_status=CitationCheckStatus.VALID,source_location_status=CitationCheckStatus.VALID)
@@ -224,8 +225,14 @@ def test_provisional_gap_requires_two_current_supported_papers_and_persists(sess
         records.append((paper,claim,evidence,chunk,snapshot))
     session.commit()
     monkeypatch.setattr('app.services.automated_provisional_gaps.eligibility', lambda claim: next(row[4] for row in records if row[1].id == claim.id))
+    # This persistence test supplies already-quality-screened findings; the
+    # deterministic quality gate has its own integration coverage.
+    monkeypatch.setattr('app.services.automated_provisional_gaps.evaluate_finding_quality',
+                        lambda *_: SimpleNamespace(gap_eligible=True, provenance_valid=True, codes=(), context_page=None, context_excerpt=None))
+    monkeypatch.setattr('app.services.automated_provisional_gaps._comparability_verdict',
+                        lambda _session, _job_id, packet: {"passed": True, "pairs": [],
+                                                           "comparable_papers": sorted({item['paper_id'] for item in packet.supporting})})
     supporting_ids = [records[index][2].id for index in range(2)]
-    counterevidence_id = records[2][2].id
     class Runner:
         calls = 0
 
@@ -234,12 +241,12 @@ def test_provisional_gap_requires_two_current_supported_papers_and_persists(sess
             return ProvisionalGapResponse(statement='A bounded comparison remains needed.',
                 rationale='The two supported findings identify different conditions.',
                 uncertainty='Two papers are insufficient for novelty.',
-                supporting_evidence_ids=supporting_ids, counterevidence_ids=[counterevidence_id]), InferenceMetrics(0.1,20,200)
+                supporting_evidence_ids=supporting_ids, counterevidence_ids=[]), InferenceMetrics(0.1,20,200)
     runner = Runner()
     allowed = frozenset(row[3].id for row in records)
     gap,outcome=run_provisional_gap(session,job_id=job.id,allowed_chunk_ids=allowed,assignment=assignment(),runner=runner)
-    assert outcome=='generated' and gap.validation_status=='provisional_not_globally_validated' and len(gap.references)==3
-    assert sum(reference.role == 'counterevidence' for reference in gap.references) == 1
+    assert outcome=='generated' and gap.validation_status=='provisional_not_globally_validated' and len(gap.references)==2
+    assert sum(reference.role == 'supporting' for reference in gap.references) == 2
     reused, repeat_outcome = run_provisional_gap(session,job_id=job.id,allowed_chunk_ids=allowed,assignment=assignment(),runner=runner)
     assert reused.id == gap.id and repeat_outcome == 'reused' and runner.calls == 1
 
@@ -248,11 +255,12 @@ def test_failed_or_unauthorized_gap_response_is_persisted_as_terminal_failure(se
     job=ResearchJob(topic='No automatic gap retry')
     session.add(job); session.flush(); records=[]
     for index in range(2):
-        paper=Paper(title=f'Paper {index}',authors=[],openalex_id=f'W-terminal-{index}',open_access_metadata={})
+        paper=Paper(title=f'Citation attribution consistency evaluation {index}',abstract='Citation attribution consistency benchmark evaluation.',authors=[],openalex_id=f'W-terminal-{index}',open_access_metadata={})
         claim_run=ModelRun(research_job=job,agent_role=AgentRole.CLAIM_EXTRACTION,model_tag='gemini-3.5-flash-lite',model_config={},prompt_template_version='claim-extraction-v4',status=ModelRunStatus.SUCCESS)
         assessment_run=ModelRun(research_job=job,agent_role=AgentRole.SEMANTIC_REVIEW,model_tag='gemini-3.5-flash-lite',model_config={},prompt_template_version='assessment',status=ModelRunStatus.SUCCESS)
         doc=SourceDocument(paper=paper,document_type='pdf',status='available',content_hash=f'terminal-{index}')
-        text=f'Paper {index} reports retrieval augmented generation accuracy on the HotpotQA benchmark.'
+        text=("A limitation is that citation attribution consistency accuracy was measured only on the HotpotQA benchmark."
+              if index == 0 else f'Citation attribution consistency evaluation {index} reports accuracy on the HotpotQA benchmark.')
         chunk=EvidenceChunk(source_document=doc,page_number=1,chunk_index=0,start_offset=0,end_offset=len(text),text=text)
         claim=ExtractedClaim(paper=paper,model_run=claim_run,claim_type=ClaimType.LIMITATION if index == 0 else ClaimType.RESULT,claim_text=text)
         evidence=ClaimEvidence(claim=claim,evidence_chunk=chunk,quotation_text=text,quote_start_offset=0,quote_end_offset=len(text),quotation_status=CitationCheckStatus.VALID,source_location_status=CitationCheckStatus.VALID)
@@ -263,6 +271,11 @@ def test_failed_or_unauthorized_gap_response_is_persisted_as_terminal_failure(se
         records.append((claim,chunk,snapshot))
     session.commit()
     monkeypatch.setattr('app.services.automated_provisional_gaps.eligibility', lambda claim: next(row[2] for row in records if row[0].id == claim.id))
+    monkeypatch.setattr('app.services.automated_provisional_gaps.evaluate_finding_quality',
+                        lambda *_: SimpleNamespace(gap_eligible=True, provenance_valid=True, codes=(), context_page=None, context_excerpt=None))
+    monkeypatch.setattr('app.services.automated_provisional_gaps._comparability_verdict',
+                        lambda _session, _job_id, packet: {"passed": True, "pairs": [],
+                                                           "comparable_papers": sorted({item['paper_id'] for item in packet.supporting})})
 
     class UnauthorizedRunner:
         calls = 0

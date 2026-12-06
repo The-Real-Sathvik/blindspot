@@ -195,6 +195,22 @@ def test_v4_validates_each_line_and_drops_bad_ones_individually(session, offline
     assert all(len(c.claim_text) <= v4.MAX_CLAIM_CHARS for c in session.scalars(select(ExtractedClaim)))
 
 
+def test_v4_rejects_nonprospective_text_labelled_as_future_direction(session, offline):
+    job = build_job(session, papers=1)
+    def reply(prompt):
+        entries = labels_in(prompt)
+        future = next(item for item in entries if "future" in item["text"].casefold())
+        return "\n".join([
+            f"FUTURE_DIRECTION | {entries[0]['label']} | This work proposes an efficient approach.",
+            f"FUTURE_DIRECTION | {future['label']} | In future work we plan to evaluate multilingual social media posts.",
+        ])
+    result = extract(session, job, MockRunner(v4_reply=reply))
+    assert result.accepted_count == 1 and result.rejected_count == 1
+    assert result.rejection_codes == ("type_context_mismatch",)
+    claim = session.scalar(select(ExtractedClaim).where(ExtractedClaim.model_run_id == result.model_run_id))
+    assert claim is not None and claim.claim_type is ClaimType.FUTURE_DIRECTION
+
+
 def test_v4_saves_types_and_exact_provenance(session, offline):
     job = build_job(session, papers=1)
     result = extract(session, job, MockRunner())

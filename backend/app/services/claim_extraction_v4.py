@@ -69,6 +69,21 @@ class ClaimExtractionResponseV4(BaseModel):
 
 
 _LINE = re.compile(r"\A(?P<type>[A-Za-z_]+)[ \t]*\|[ \t]*(?P<label>[Ee]\d{1,2})[ \t]*\|[ \t]*(?P<claim>\S.*?)[ \t]*\Z")
+_FUTURE_DIRECTION_CUE = re.compile(
+    r"\b(?:future|further\s+work|next\s+step|will\s+(?:explore|evaluate|investigate|extend|conduct)|"
+    r"plan(?:s|ned)?\s+to|should\s+(?:explore|evaluate|investigate|extend)|could\s+(?:explore|evaluate|investigate|extend))\b",
+    re.IGNORECASE,
+)
+
+
+def type_context_is_plausible(claim_type: ClaimType, statement: str) -> bool:
+    """Cheap fail-closed guard against a result being used as a gap anchor.
+
+    It does not establish semantic support.  It only rejects a claimed future
+    direction when the model's own concise statement contains no prospective
+    cue at all; source/evidence and semantic validation remain separate.
+    """
+    return claim_type is not ClaimType.FUTURE_DIRECTION or bool(_FUTURE_DIRECTION_CUE.search(statement))
 
 
 def parse_gemini_plain_text_response_v4(content, schema: type[BaseModel], diagnostics: dict) -> BaseModel:
@@ -232,6 +247,8 @@ def run_v4_extraction(session: Session, *, job_id: str, document_id: str, topic:
             dropped.append("duplicate_evidence"); continue
         if len(statement) > MAX_CLAIM_CHARS:
             dropped.append("claim_too_long"); continue  # rejected, never truncated
+        if not type_context_is_plausible(claim_type, statement):
+            dropped.append("type_context_mismatch"); continue
         if statement.casefold() in used_texts:
             dropped.append("duplicate_claim"); continue
         chunk, span = item.chunk, item.span

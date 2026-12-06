@@ -27,6 +27,11 @@ def db(tmp_path, monkeypatch):
         job, records = build(session, monkeypatch, "rag", [L, R, F])
         job_id = job.id
         ids = [evidence.id for _, evidence, _ in records]
+    # The command wrapper is tested independently of the deterministic
+    # comparability classifier (covered in test_gap_rules).
+    monkeypatch.setattr("app.services.automated_provisional_gaps._comparability_verdict",
+                        lambda _session, _job_id, packet: {"passed": True, "threshold": 2, "pairs": [],
+                                                           "comparable_papers": sorted({item["paper_id"] for item in packet.supporting})})
     yield factory, job_id, ids
     engine.dispose()
 
