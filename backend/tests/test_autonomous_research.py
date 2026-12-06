@@ -254,6 +254,45 @@ def test_autonomous_recovery_respects_candidate_budget_and_skips_prior_failed_at
     assert calls == [] and result.evidence_ready == 0 and result.failed_documents == 1
 
 
+def test_autonomous_recovery_does_not_download_a_known_topic_mismatch(session, monkeypatch):
+    job = ResearchJob(topic='Federated LoRA under non-IID data')
+    shortlist = Paper(title='No source', authors=[], openalex_id='W-short', open_access_metadata={})
+    mismatch = Paper(title='Accessible generic federated learning', authors=[], openalex_id='W-mismatch', open_access_metadata={})
+    eligible = Paper(title='Accessible federated LoRA non-IID', authors=[], openalex_id='W-eligible', open_access_metadata={})
+    session.add_all([
+        job,
+        ResearchJobPaper(research_job=job, paper=shortlist, included=True, relevance_score=1),
+        ResearchJobPaper(research_job=job, paper=mismatch, included=False, relevance_score=.99,
+                         decision_reason='Topic coverage classification: confirmed_mismatch; explicitly negated required concept(s): LoRA.'),
+        ResearchJobPaper(research_job=job, paper=eligible, included=False, relevance_score=.8,
+                         decision_reason='Topic coverage classification: confirmed_match.'),
+    ]); session.flush(); session.add(SearchRun(research_job=job, source_name='fixture', query_text='fixture', requested_limit=3)); session.commit()
+    states = {shortlist.id: {'status':'unavailable', 'can_acquire':False, 'can_extract':False},
+              mismatch.id: {'status':'available_for_acquisition', 'can_acquire':True, 'can_extract':False},
+              eligible.id: {'status':'available_for_acquisition', 'can_acquire':True, 'can_extract':False}}
+    calls = []
+    monkeypatch.setattr('app.services.autonomous_research.job_document_state', lambda _s, _j, paper: states[paper.id])
+    monkeypatch.setattr('app.services.autonomous_research.perform_attempt', lambda _s, _j, paper, operation, **_kw: calls.append((paper.id, operation)) or states[paper.id])
+    AutonomousResearchOrchestrator(lambda: None, max_recovery_papers=3).run(session, job)
+    assert all(paper_id != mismatch.id for paper_id, _operation in calls)
+
+
+def test_uncertain_metadata_needs_full_text_confirmation_before_analysis(session, monkeypatch):
+    job = ResearchJob(topic='Federated LoRA under non-IID data')
+    paper = Paper(title='Federated learning for image classification', authors=[], openalex_id='W-partial')
+    document = SourceDocument(paper=paper, document_type='pdf', status=DocumentStatus.AVAILABLE, local_path='fixture.pdf')
+    chunk = EvidenceChunk(source_document=document, page_number=1, chunk_index=0, start_offset=0, end_offset=31,
+                          text='Federated image classification study.')
+    link = ResearchJobPaper(research_job=job, paper=paper, included=True, relevance_score=.8,
+                            decision_reason='Topic coverage classification: uncertain; required concept(s) are not established by saved title/abstract metadata: LoRA, non-IID / heterogeneous clients.')
+    session.add_all([job, link, chunk]); session.flush()
+    session.add(SearchRun(research_job=job, source_name='fixture', query_text='fixture', requested_limit=1)); session.commit()
+    monkeypatch.setattr('app.services.autonomous_research.job_document_state', lambda *_: {'status': 'extracted'})
+    result = AutonomousResearchOrchestrator(lambda: None).run(session, job)
+    assert result.evidence_ready == 0 and link.analysis_selected is False
+    assert 'Full-text second screening classification: uncertain' in (link.decision_reason or '')
+
+
 def test_autonomous_legacy_recovered_evidence_reaches_v3_with_fresh_transaction(session, monkeypatch):
     """A pre-ModelRun legacy checkpoint is retried once after source recovery."""
     job = ResearchJob(topic='Legacy handoff recovery')

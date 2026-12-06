@@ -248,12 +248,29 @@ def project(session: Session, job_id: str) -> dict:
 
     # --- Stage 2: discovery and full-text preparation ------------------------
     prep_measure = f"{n_selected} of {_plural(candidates, 'candidate')} analyzed"
+    coverage_failures = sorted({reason.split("Topic coverage classification: confirmed_mismatch; explicitly negated required concept(s): ", 1)[1].rstrip(".")
+                                for link in links for reason in [link.decision_reason or ""]
+                                if "Topic coverage classification: confirmed_mismatch; explicitly negated required concept(s): " in reason})
+    uncertain_selected = sum("Topic coverage classification: uncertain" in (link.decision_reason or "")
+                             for link in links if link.paper_id in selected_set)
+    uncertain_prepared = sum("Full-text second screening classification: uncertain" in (link.decision_reason or "")
+                             for link in links)
     if candidates == 0:
         preparation = _stage("running" if running else "not_started", "running" if running else "pending",
                              "No candidates discovered", "Paper discovery has not saved any candidates for this job.")
     elif n_selected:
         preparation = _stage("completed", "finished", prep_measure,
-                             f"{_plural(candidates, 'candidate')} discovered; {_plural(n_selected, 'paper')} with source-verified full text finalized for analysis.")
+                             f"{_plural(candidates, 'candidate')} discovered; {_plural(n_selected, 'paper')} with source-verified full text finalized for analysis."
+                             + (f" {_plural(uncertain_selected, 'selected paper')} has uncertain topic coverage from metadata and remains explicitly labelled."
+                                if uncertain_selected else ""))
+    elif coverage_failures:
+        preparation = _stage("not_eligible", "blocked", prep_measure,
+                             "Insufficient topic coverage for source preparation: required concepts were not jointly "
+                             f"present in candidate title/abstract metadata ({'; '.join(coverage_failures)}). No paper was selected for analysis.")
+    elif uncertain_prepared:
+        preparation = _stage("not_eligible", "finished", prep_measure,
+                             f"{_plural(candidates, 'candidate')} discovered, but {_plural(uncertain_prepared, 'prepared paper')} remained "
+                             "uncertain after deterministic full-text topic screening. No paper was selected for analysis.")
     elif running:
         preparation = _stage("running", "running", prep_measure, "Full-text preparation is in progress.")
     elif document_attempts:

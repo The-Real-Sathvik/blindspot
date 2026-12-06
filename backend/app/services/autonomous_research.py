@@ -19,6 +19,8 @@ from app.models.research import AutomatedSemanticAssessment
 from app.services.automated_batch_assessment import MAX_CLAIMS as BATCH_MAX_CLAIMS, VERSION as BATCH_VERSION, assess_batch
 from app.services.claim_extraction_v4 import run_v4_extraction
 from app.services.evidence_retrieval import RETRIEVAL_VERSION, rank_chunks
+from app.services.discovery_quality import rank_candidates
+from app.services.openalex import NormalizedWork
 
 
 def ranked_chunk_order(chunks, topic: str) -> list:
@@ -197,13 +199,59 @@ class AutonomousResearchOrchestrator:
                     if state.get("can_acquire"): return 2
                     return 3
 
-                recovery = sorted(alternatives, key=lambda link: (readiness(link), -(link.relevance_score or 0), link.paper_id))
+                # A known mismatch must never win solely because it has an
+                # accessible PDF. Uncertain saved metadata remains a bounded,
+                # labelled second-screening tier after confirmed matches.
+                def topic_coverage(link):
+                    reason = link.decision_reason or ""
+                    if "Topic coverage classification: confirmed_mismatch" in reason:
+                        return "confirmed_mismatch"
+                    if "Topic coverage classification: uncertain" in reason:
+                        return "uncertain"
+                    return "confirmed_match"  # legacy records lack this label
+
+                def topic_eligible(link):
+                    return topic_coverage(link) != "confirmed_mismatch"
+
+                recovery = sorted(alternatives, key=lambda link: (
+                    {"confirmed_match": 0, "uncertain": 1, "confirmed_mismatch": 2}[topic_coverage(link)],
+                    -(link.relevance_score or 0), readiness(link), link.paper_id))
                 for alternative in recovery[:self.max_recovery_papers]:
+                    if not topic_eligible(alternative):
+                        continue
                     state = prepare(alternative)
                     if state["status"] == "extracted":
                         candidate_links.append(alternative)
                         if evidence_ready >= self.shortlist_limit:
                             break
+
+            def confirmed_topic_coverage(link):
+                """Resolve only an explicitly uncertain screen from saved source text.
+
+                This is a deterministic term-coverage check, not a semantic
+                assessment.  It upgrades no claim and only controls whether a
+                source can enter the analysis set used by downstream agents.
+                """
+                reason = link.decision_reason or ""
+                if "Topic coverage classification: uncertain" not in reason:
+                    return "confirmed_mismatch" if "confirmed_mismatch" in reason else "confirmed_match"
+                texts = session.scalars(select(EvidenceChunk.text).join(SourceDocument).where(
+                    SourceDocument.paper_id == link.paper_id).order_by(EvidenceChunk.page_number, EvidenceChunk.chunk_index)).all()
+                combined = ""
+                for text in texts:
+                    if len(combined) >= 262144:
+                        break
+                    combined += "\n" + text[:262144 - len(combined)]
+                work = NormalizedWork(link.paper.openalex_id or f"paper:{link.paper_id}", link.paper.title,
+                                      link.paper.doi, link.paper.publication_year, link.paper.authors or [],
+                                      f"{link.paper.abstract or ''}\n{combined}", link.paper.landing_page_url,
+                                      link.paper.open_access_metadata or {}, link.paper.publication_type)
+                result = rank_candidates(job.topic, [work])[0]
+                if result.topic_coverage_status == "confirmed_match":
+                    link.decision_reason = reason + " Full-text second screening classification: confirmed_match."
+                else:
+                    link.decision_reason = reason + " Full-text second screening classification: uncertain; required topic coverage was not established."
+                return result.topic_coverage_status
 
             # The durable analysis set is the only source for Agent 1/2 and reports.
             # Historical shortlist membership is deliberately left untouched.
@@ -213,7 +261,8 @@ class AutonomousResearchOrchestrator:
             seen_papers = set()
             for link in sorted(candidate_links, key=lambda item: (-(item.relevance_score or 0), item.paper_id)):
                 state = job_document_state(session, job.id, link.paper)
-                if link.paper_id not in seen_papers and state["status"] == "extracted":
+                coverage = confirmed_topic_coverage(link) if state["status"] == "extracted" else "uncertain"
+                if link.paper_id not in seen_papers and state["status"] == "extracted" and coverage == "confirmed_match":
                     link.analysis_selected = True
                     link.status = JobPaperStatus.ANALYZED
                     final_links.append(link)

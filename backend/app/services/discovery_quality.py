@@ -66,26 +66,17 @@ class QueryExpander:
             raise ValueError("A non-empty research topic is required.")
         if not 3 <= max_queries <= 5:
             raise ValueError("max_queries must be between 3 and 5.")
-        lowered = cleaned.casefold()
         candidates = [cleaned]
-        if "fake news" in lowered or "misinformation" in lowered:
-            candidates.extend([
-                "machine learning fake news detection",
-                "social media misinformation classification",
-                "deep learning misinformation detection",
-                "transformer fake news detection",
-                "cross-domain fake news classification",
-            ])
-        else:
-            terms = _terms(cleaned)
-            if terms:
-                phrase = " ".join(terms[:4])
-                candidates.extend([
-                    f"{phrase} classification",
-                    f"{phrase} machine learning",
-                    f"{phrase} evaluation",
-                    f"{phrase} generalization",
-                ])
+        # Every expansion keeps the user's complete question intact.  The old
+        # implementation replaced constrained questions (for example,
+        # federated LoRA under non-IID clients) with generic classification
+        # queries, which made topic drift likely before ranking even began.
+        candidates.extend([
+            f"{cleaned} evaluation",
+            f"{cleaned} empirical study",
+            f"{cleaned} limitations",
+            f"{cleaned} benchmark",
+        ])
         unique: list[str] = []
         seen: set[str] = set()
         for candidate in candidates:
@@ -105,15 +96,27 @@ class RankedCandidate:
     reason: str
     title_concepts: tuple[str, ...]
     abstract_concepts: tuple[str, ...]
+    required_concepts: tuple[str, ...] = ()
+    missing_required_concepts: tuple[str, ...] = ()
+    negated_required_concepts: tuple[str, ...] = ()
+    topic_coverage_status: str = "confirmed_match"
+
+    @property
+    def has_required_topic_coverage(self) -> bool:
+        return self.topic_coverage_status == "confirmed_match"
 
 
 def rank_candidates(topic: str, works: Sequence[NormalizedWork]) -> list[RankedCandidate]:
     concepts = _topic_concepts(topic)
+    required = _required_topic_concepts(topic, concepts)
     ranked: list[RankedCandidate] = []
     for work in works:
         title_matches = tuple(name for name, aliases in concepts if _contains_alias(work.title, aliases))
         abstract_matches = tuple(name for name, aliases in concepts if _contains_alias(work.abstract or "", aliases))
         all_matches = set(title_matches) | set(abstract_matches)
+        missing = tuple(name for name in required if name not in all_matches)
+        negated = tuple(name for name, aliases in concepts if name in required and _has_negated_alias(
+            f"{work.title} {work.abstract or ''}", aliases))
         total = len(concepts) or 1
         title_coverage = len(title_matches) / total
         abstract_coverage = len(abstract_matches) / total
@@ -124,17 +127,37 @@ def rank_candidates(topic: str, works: Sequence[NormalizedWork]) -> list[RankedC
         else:
             score = 0.75 * title_coverage + 0.25 * combined_coverage
             abstract_note = "abstract unavailable; title evidence retained"
+        if not missing:
+            coverage_status = "confirmed_match"
+        elif negated:
+            coverage_status = "confirmed_mismatch"
+        else:
+            coverage_status = "uncertain"
+        if coverage_status == "confirmed_match":
+            coverage_note = "Topic coverage classification: confirmed_match."
+        elif coverage_status == "confirmed_mismatch":
+            coverage_note = ("Topic coverage classification: confirmed_mismatch; explicitly negated required concept(s): "
+                             f"{', '.join(negated)}.")
+        else:
+            coverage_note = ("Topic coverage classification: uncertain; required concept(s) are not established by saved "
+                             f"title/abstract metadata: {', '.join(missing)}.")
         reason = (
             f"Topic concept coverage {len(all_matches)}/{total}; title concepts: "
-            f"{', '.join(title_matches) or 'none'}; {abstract_note}.")
+            f"{', '.join(title_matches) or 'none'}; {abstract_note}. {coverage_note}")
         ranked.append(RankedCandidate(
             work=work,
             score=round(score, 4),
             reason=reason,
             title_concepts=title_matches,
             abstract_concepts=abstract_matches,
+            required_concepts=tuple(required),
+            missing_required_concepts=missing,
+            negated_required_concepts=negated,
+            topic_coverage_status=coverage_status,
         ))
-    return sorted(ranked, key=lambda item: (-item.score, item.work.title.casefold(), item.work.openalex_id))
+    status_order = {"confirmed_match": 0, "uncertain": 1, "confirmed_mismatch": 2}
+    return sorted(ranked, key=lambda item: (status_order[item.topic_coverage_status], -item.score,
+                                             item.work.title.casefold(), item.work.openalex_id))
 
 
 @dataclass
@@ -268,6 +291,12 @@ def _topic_concepts(topic: str) -> list[tuple[str, tuple[str, ...]]]:
     lowered = topic.casefold()
     concepts: list[tuple[str, tuple[str, ...]]] = []
     mappings = [
+        ("federated learning", ("federated learning", "federated fine-tuning", "federated finetuning", "federated")),
+        ("LoRA", ("lora", "low-rank adaptation", "low rank adaptation")),
+        ("non-IID / heterogeneous clients", ("non-iid", "non iid", "nonidentically distributed", "heterogeneous clients", "statistical heterogeneity")),
+        ("retrieval-augmented generation", ("retrieval-augmented generation", "retrieval augmented generation", "rag")),
+        ("citation faithfulness", ("citation faithfulness", "citation grounding", "citation correctness", "faithful citations")),
+        ("graph-based methods", ("graph-based", "graph based", "graph neural", "graph convolution", "gnn")),
         ("fake news", ("fake news", "misinformation", "disinformation")),
         ("detection", ("detection", "detect", "classification", "classifier")),
         ("social media", ("social media", "social network", "twitter", "online platform")),
@@ -285,9 +314,49 @@ def _topic_concepts(topic: str) -> list[tuple[str, tuple[str, ...]]]:
     return concepts
 
 
+def _required_topic_concepts(topic: str, concepts: Sequence[tuple[str, tuple[str, ...]]]) -> list[str]:
+    """Return explicit technical constraints that must not be broadened away.
+
+    This is intentionally conservative: broad questions retain ranking-only
+    behavior, while named methods, settings, and target properties become a
+    coverage gate.  The gate uses title/abstract metadata only and therefore
+    reports *insufficient coverage* rather than inventing relevance.
+    """
+    names = {name for name, _ in concepts}
+    required: list[str] = []
+    for name in ("federated learning", "LoRA", "non-IID / heterogeneous clients",
+                 "retrieval-augmented generation", "citation faithfulness", "graph-based methods"):
+        if name in names:
+            required.append(name)
+    # For graph fake-news questions, the task target is itself an essential
+    # relationship; generic graph papers must not be promoted.
+    if "graph-based methods" in required and "fake news" in names:
+        required.append("fake news")
+    return required
+
+
 def _contains_alias(text: str, aliases: tuple[str, ...]) -> bool:
     lowered = f" {text.casefold()} "
-    return any(f" {alias} " in lowered or alias in lowered for alias in aliases)
+    for alias in aliases:
+        for match in re.finditer(re.escape(alias), lowered):
+            # Metadata sometimes explicitly says a method was excluded.  Such
+            # a mention is not evidence that the candidate covers the topic.
+            prefix = lowered[max(0, match.start() - 32):match.start()]
+            if re.search(r"\b(?:without|no|not|lacking|absence of)\s+$", prefix):
+                continue
+            return True
+    return False
+
+
+def _has_negated_alias(text: str, aliases: tuple[str, ...]) -> bool:
+    """Whether saved metadata explicitly excludes one of the supplied concepts."""
+    lowered = f" {text.casefold()} "
+    for alias in aliases:
+        for match in re.finditer(re.escape(alias), lowered):
+            prefix = lowered[max(0, match.start() - 32):match.start()]
+            if re.search(r"\b(?:without|no|not|lacking|absence of)\s+$", prefix):
+                return True
+    return False
 
 
 def _same_work(left: NormalizedWork, right: NormalizedWork) -> bool:

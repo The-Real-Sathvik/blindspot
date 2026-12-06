@@ -30,8 +30,7 @@ def test_query_expansion_is_deterministic_meaningful_and_unique() -> None:
     assert queries == expander.expand(topic)
     assert len(queries) == 5
     assert len({query.casefold() for query in queries}) == 5
-    assert "machine learning fake news detection" in queries
-    assert "social media misinformation classification" in queries
+    assert all("fake news" in query.casefold() and "social media" in query.casefold() for query in queries)
 
 
 def test_ranking_uses_title_abstract_synonyms_and_keeps_missing_abstract() -> None:
@@ -45,6 +44,90 @@ def test_ranking_uses_title_abstract_synonyms_and_keeps_missing_abstract() -> No
     assert "abstract unavailable" in ranked[1].reason
     assert ranked[2].score == 0
     assert "AI methods" in ranked[0].reason
+
+
+def test_constrained_topics_keep_required_concepts_and_reject_accessible_drift() -> None:
+    topic = "Federated LoRA under non-IID data and heterogeneous clients"
+    queries = QueryExpander().expand(topic)
+    assert all("lora" in query.casefold() and "federated" in query.casefold() and "non-iid" in query.casefold()
+               for query in queries)
+    exact = work("W-exact", "Federated LoRA for non-IID heterogeneous clients", "We evaluate federated low-rank adaptation under statistical heterogeneity.")
+    broad_but_accessible = work("W-drift", "Federated learning for image classification", "An open-access benchmark without low-rank adaptation.")
+    ranked = rank_candidates(topic, [broad_but_accessible, exact])
+    assert [item.work.openalex_id for item in ranked] == ["W-exact", "W-drift"]
+    assert ranked[0].has_required_topic_coverage is True
+    assert ranked[1].missing_required_concepts == ("LoRA", "non-IID / heterogeneous clients")
+    assert ranked[1].topic_coverage_status == "confirmed_mismatch"
+    assert ranked[1].negated_required_concepts == ("LoRA",)
+
+
+def test_required_concepts_cover_rag_citations_and_graph_fake_news() -> None:
+    rag = rank_candidates("RAG citation faithfulness", [
+        work("W-rag", "Citation faithfulness in retrieval-augmented generation", "RAG citation grounding is evaluated."),
+        work("W-retrieval", "Retrieval augmented generation for question answering", "A retrieval study."),
+    ])
+    assert rag[0].work.openalex_id == "W-rag" and rag[0].has_required_topic_coverage
+    assert rag[1].topic_coverage_status == "uncertain"
+    assert "citation faithfulness" in rag[1].missing_required_concepts
+    graph = rank_candidates("Graph-based fake news detection", [
+        work("W-graph", "Graph neural fake news detection", "A graph-based misinformation detection method."),
+        work("W-generic", "Graph neural networks for chemistry", "Molecular property prediction."),
+    ])
+    assert graph[0].work.openalex_id == "W-graph" and graph[0].has_required_topic_coverage
+    assert graph[1].missing_required_concepts == ("fake news",)
+
+
+def test_broad_topic_stays_ranked_without_false_coverage_gate() -> None:
+    ranked = rank_candidates("AI applications in education", [
+        work("W-education", "AI applications in education", "An educational AI study."),
+        work("W-other", "Crop yield forecasting", "Agricultural machine learning."),
+    ])
+    assert ranked[0].work.openalex_id == "W-education"
+    assert not ranked[0].required_concepts and ranked[0].has_required_topic_coverage
+
+
+def test_incomplete_metadata_is_an_explicit_bounded_second_screening_candidate(session) -> None:
+    class MismatchedSource:
+        source_name = "fixture"
+        def search(self, _query, *, limit):
+            return [SourceRecord(work("W-generic", "Federated image classification", "Open-access federated learning."), 1)][:limit]
+    job = ResearchJob(topic="Federated LoRA under non-IID data")
+    session.add(job); session.commit()
+    result = QualityDiscoveryService(MismatchedSource()).discover(session, job, total_budget=5, shortlist_size=3)
+    assert len(result.shortlisted) == 1
+    link = session.scalar(select(ResearchJobPaper).where(ResearchJobPaper.research_job_id == job.id))
+    assert link is not None and link.included is True
+    assert "Topic coverage classification: uncertain" in (link.decision_reason or "")
+
+
+def test_explicitly_negated_lora_is_confirmed_mismatch_and_not_shortlisted(session) -> None:
+    class NegatedSource:
+        source_name = "fixture"
+        def search(self, _query, *, limit):
+            return [SourceRecord(work("W-negated", "Federated learning for image classification", "This study is without low-rank adaptation or LoRA."), 1)][:limit]
+    job = ResearchJob(topic="Federated LoRA under non-IID data")
+    session.add(job); session.commit()
+    result = QualityDiscoveryService(NegatedSource()).discover(session, job, total_budget=5, shortlist_size=3)
+    assert result.shortlisted == []
+    link = session.scalar(select(ResearchJobPaper).where(ResearchJobPaper.research_job_id == job.id))
+    assert link is not None and link.included is False
+    assert "confirmed_mismatch" in (link.decision_reason or "")
+
+
+def test_unrelated_metadata_is_not_promoted_into_uncertain_screening(session) -> None:
+    class MixedSource:
+        source_name = "fixture"
+        def search(self, _query, *, limit):
+            return [
+                SourceRecord(work("W-partial", "Federated learning for image classification", "A federated learning study."), 1),
+                SourceRecord(work("W-unrelated", "Crop yield forecasting", "Agricultural weather prediction."), 2),
+            ][:limit]
+    job = ResearchJob(topic="Federated LoRA under non-IID data")
+    session.add(job); session.commit()
+    QualityDiscoveryService(MixedSource()).discover(session, job, total_budget=5, shortlist_size=3)
+    links = session.scalars(select(ResearchJobPaper).where(ResearchJobPaper.research_job_id == job.id)).all()
+    selected = {link.paper.openalex_id for link in links if link.included}
+    assert selected == {"W-partial"}
 
 
 class RepeatingSource:

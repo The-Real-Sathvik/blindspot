@@ -40,7 +40,10 @@ def select_shortlist(candidates: Sequence[SuitabilityCandidate], *, shortlist_si
         raise ValueError("shortlist_size must be between 3 and 5.")
     selected: list[SuitabilityCandidate] = []
     seen_contexts: set[str] = set()
-    for directness in ("direct", "adjacent", "related"):
+    # Uncertain metadata is a bounded, explicitly labelled second screening
+    # tier. It cannot displace confirmed matches and a confirmed mismatch is
+    # never selected merely because a source is accessible.
+    for directness in ("direct", "adjacent", "related", "uncertain"):
         group = [item for item in candidates if item.directness == directness]
         scores = sorted({item.ranked.score for item in group}, reverse=True)
         for score in scores:
@@ -65,7 +68,18 @@ def _assess(candidate: "RankedCandidate") -> SuitabilityCandidate:
     title = work.title.casefold()
     title_concepts = set(candidate.title_concepts)
     core = {"fake news", "detection", "social media"}
-    if core.issubset(title_concepts):
+    if candidate.topic_coverage_status == "confirmed_mismatch":
+        directness = "insufficient"
+    elif candidate.topic_coverage_status == "uncertain":
+        # Missing metadata is not a mismatch, but it is not enough to screen
+        # an otherwise unrelated record. The bounded second tier requires at
+        # least one affirmative topic-concept match.
+        directness = "uncertain" if candidate.score > 0 else "insufficient"
+    elif candidate.required_concepts and set(candidate.required_concepts).issubset(title_concepts):
+        directness = "direct"
+    elif candidate.required_concepts:
+        directness = "adjacent"
+    elif core.issubset(title_concepts):
         directness = "direct"
     elif len(core & title_concepts) >= 2 and candidate.score > 0:
         directness = "adjacent"
