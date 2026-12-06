@@ -7,8 +7,8 @@ from app.models.research import (AutomatedProvisionalGap, AutomatedSemanticAsses
     ExtractedClaim, ModelRun, Paper, ResearchJob, ResearchJobPaper, SourceDocument)
 from app.schemas.research import (AgentRole, CitationCheckStatus, ClaimType, ExtractionOutcomeStatus, JobStatus,
     ModelRunStatus, SemanticSupportStatus)
-from app.services.job_state import project
-from app.services.research_report import build_research_report
+from app.services.job_state import project, report_readiness
+from app.services.research_report import build_research_report, report_filename
 
 NOW = datetime(2026, 11, 27, tzinfo=timezone.utc)
 
@@ -199,3 +199,17 @@ def test_report_states_the_same_workflow_status_and_uses_latest_assessment(sessi
     assert state["assessment_statuses"]["supported"] == 1
     # The gap reason appears in the workflow section and once in the gaps section, not more.
     assert report.count(state["stages"]["gaps"]["detail"]) == 2
+
+
+def test_report_readiness_requires_settled_source_backed_findings(session):
+    pending = _job(session, "waiting", JobStatus.PENDING)
+    state = project(session, pending.id)
+    assert report_readiness(state, pending) == (False, "Report available after source-verified evidence is prepared.")
+    completed = _job(session, "ready")
+    paper, chunk, _ = _paper(session, completed, 0)
+    _run(session, completed, AgentRole.CLAIM_EXTRACTION, outcome=ExtractionOutcomeStatus.NO_CLAIMS)
+    session.commit()
+    state = project(session, completed.id)
+    assert report_readiness(state, completed) == (True, None)
+    assert (report_filename('Parameter-Efficient Fine-Tuning / LLMs', 'abcd1234-ffff-0000')
+            == 'Parameter-Efficient-Fine-Tuning-LLMs-abcd1234-Report.pdf')

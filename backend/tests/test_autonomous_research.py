@@ -66,7 +66,13 @@ def test_autonomous_endpoint_runs_offline_vertical_slice(tmp_path):
         details = client.get(f"/api/jobs/{job['id']}").json()
         assert details['paper_count'] == 1 and details['status'] == 'completed'
         assert 'insufficient full-text evidence' in details['warnings'][0]
-        assert 'Offline paper' in client.get(f"/api/jobs/{job['id']}/report").text
+        # The orchestrator's real terminal outcome yields the explicit limitations category, never a normal report.
+        workflow = client.get(f"/api/jobs/{job['id']}").json()['workflow']
+        assert workflow['report_ready'] is False and workflow['report_kind'] == 'limitations'
+        report = client.get(f"/api/jobs/{job['id']}/report")
+        assert report.status_code == 200 and report.text.startswith('# Blindspot research limitations report')
+        pdf = client.get(f"/api/jobs/{job['id']}/report.pdf")
+        assert pdf.status_code == 200 and pdf.headers['x-blindspot-report-kind'] == 'limitations'
     engine.dispose()
 
 

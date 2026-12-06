@@ -95,10 +95,16 @@ def build_every_kind_of_job(factory) -> dict:
         return {name: job.id for name, job in jobs.items()}
 
 
-def read_everything(client, job_id):
-    paths = ["", "/papers", "/evidence", "/claims", "/gaps", "/report", "/report.pdf"]
-    for path in paths:
+# Expected report status per fixture: only settled, evidence-backed jobs have a report; the rest are refused with 409.
+REPORT_STATUS = {"manual_pending": 409, "never_run": 409, "finalized": 200, "finalized_none": 409, "legacy": 200,
+                 "orphaned": 409, "upload": 409}
+
+
+def read_everything(client, job_id, report_status):
+    for path in ["", "/papers", "/evidence", "/claims", "/gaps"]:
         assert client.get(f"/api/jobs/{job_id}{path}").status_code == 200, path
+    for path in ["/report", "/report.pdf", "/report.pdf?download=1"]:  # both outcomes must be write-free
+        assert client.get(f"/api/jobs/{job_id}{path}").status_code == report_status, path
     for paper in client.get(f"/api/jobs/{job_id}/papers").json():
         assert client.get(f"/api/jobs/{job_id}/papers/{paper['id']}/document").status_code == 200
         document_id = paper["document"].get("document_id")
@@ -111,9 +117,10 @@ def test_no_read_endpoint_writes_for_any_kind_of_job(api):
     jobs = build_every_kind_of_job(factory)
     before = snapshot(engine)
     assert client.get("/api/jobs?limit=100").status_code == 200
-    for job_id in jobs.values():
-        read_everything(client, job_id)
-    read_everything(client, jobs["manual_pending"])  # repeated reads too
+    for name, job_id in jobs.items():
+        read_everything(client, job_id, REPORT_STATUS[name])
+    read_everything(client, jobs["manual_pending"], 409)  # repeated reads too
+    read_everything(client, jobs["finalized"], 200)
     assert snapshot(engine) == before
 
 

@@ -18,6 +18,7 @@ from app.models.research import (AutomatedProvisionalGap, AutomatedSemanticAsses
     EvidenceChunk, ExtractedClaim, ModelRun, ResearchJob, ResearchJobPaper, SourceDocument)
 from app.schemas.research import AgentRole, ExtractionOutcomeStatus, JobStatus, SemanticSupportStatus
 from app.services.gap_rules import NOT_ANCHORED, anchors, qualifies
+from app.services.document_attempts import job_document_state
 
 STATUS_LABELS = {
     "running": "Running",
@@ -132,6 +133,54 @@ def _plural(count: int, singular: str, plural: str | None = None) -> str:
 
 def _stage(status: str, processing: str, measure: str, detail: str | None) -> dict:
     return {"status": status, "label": STATUS_LABELS[status], "processing": processing, "measure": measure, "detail": detail}
+
+
+def _selection_funnel(session: Session, job_id: str, links: list[ResearchJobPaper], selected: set[str], claims: list[ExtractedClaim]) -> dict:
+    """Counts based solely on persisted job links and document checkpoints."""
+    states = {link.paper_id: job_document_state(session, job_id, link.paper) for link in links}
+    eligible = sum(bool(state.get("can_acquire") or state.get("can_extract") or state.get("status") in {"downloaded", "extracted"}) for state in states.values())
+    prepared = sum(state.get("status") == "extracted" for state in states.values())
+    analyzed = len({claim.paper_id for claim in claims})
+    return {"discovered": len(links), "screened": sum(link.status.value != "discovered" for link in links),
+            "eligible_for_full_text": eligible, "successfully_prepared": prepared,
+            "finalized_for_analysis": len(selected), "actually_analyzed": analyzed}
+
+
+def report_readiness(workflow: dict, job: ResearchJob) -> tuple[bool, str | None]:
+    """Normal PDF reports require a settled, evidence-backed analysis outcome."""
+    if job.status == JobStatus.PROCESSING or workflow.get("running"):
+        return False, "Report available after analysis completes."
+    if not workflow.get("analysis_paper_ids") or not workflow.get("evidence_chunk_count"):
+        return False, "Report available after source-verified evidence is prepared."
+    findings = workflow["stages"]["findings"]["status"]
+    if findings not in {"found", "abstained", "failed"}:
+        return False, "Report available after findings reach a recorded outcome."
+    return True, None
+
+
+# The terminal outcome the autonomous orchestrator persists (status COMPLETED plus this error_info prefix)
+# when a run concluded without any page-linked full-text evidence.
+INSUFFICIENT_EVIDENCE_OUTCOME = "Automatic collection completed with insufficient full-text evidence."
+RESEARCH_REPORT, LIMITATIONS_REPORT = "research", "limitations"
+
+
+def report_kind(workflow: dict, job: ResearchJob) -> tuple[str | None, str | None]:
+    """Which report a job may have: a normal research report, a Research Limitations Report, or none (with the reason).
+
+    A limitations report is an explicit category, not a relaxed gate: it requires a stored COMPLETED status, no live
+    run, the orchestrator's recorded terminal insufficient-evidence outcome, and a saved state that still agrees with
+    it (no finalized paper with page-linked evidence). If evidence was added after the run ended, findings can still
+    be produced, so the job is incomplete rather than terminal. Pending, queued, running, failed, interrupted or
+    otherwise incomplete jobs stay blocked.
+    """
+    ready, reason = report_readiness(workflow, job)
+    if ready:
+        return RESEARCH_REPORT, None
+    still_without_evidence = not (workflow.get("analysis_paper_ids") and workflow.get("evidence_chunk_count"))
+    if (job.status == JobStatus.COMPLETED and not workflow.get("running") and still_without_evidence
+            and (job.error_info or "").startswith(INSUFFICIENT_EVIDENCE_OUTCOME)):
+        return LIMITATIONS_REPORT, None
+    return None, reason
 
 
 def project(session: Session, job_id: str) -> dict:
@@ -323,8 +372,38 @@ def project(session: Session, job_id: str) -> dict:
         for key, stage in stages.items():
             if stage["status"] == "running":
                 stages[key] = _stage("interrupted", "interrupted", stage["measure"], run["message"])
+    if job.status == JobStatus.PENDING:
+        progress = {"state": "not_started", "message": "Research has not been submitted for processing."}
+    elif run is not None and run["state"] == "interrupted":
+        progress = {"state": "failed", "message": run["message"]}
+    elif running and candidates == 0:
+        progress = {"state": "discovering", "message": "Searching scholarly sources."}
+    elif running and n_selected == 0 and document_attempts == 0:
+        progress = {"state": "screening", "message": "Ranking and screening discovered papers."}
+    elif running and n_selected == 0:
+        progress = {"state": "preparing_full_text", "message": "Preparing permitted full text and source passages."}
+    elif running:
+        progress = {"state": "finalizing", "message": "Finalizing the verified analysis set and recorded outcomes."}
+    elif job.status in {JobStatus.FAILED, JobStatus.RETRIABLE_ERROR}:
+        progress = {"state": "failed", "message": job.error_info or "Research processing did not complete."}
+    else:
+        progress = {"state": "completed", "message": "Discovery and analysis preparation reached a recorded outcome."}
+    funnel = _selection_funnel(session, job_id, links, selected_set, claims)
+    readiness_input = {"analysis_paper_ids": selected, "evidence_chunk_count": evidence_chunks,
+                       "stages": stages, "running": bool(run and run["state"] == "running")}
+    ready, report_reason = report_readiness(readiness_input, job)
+    kind, _ = report_kind(readiness_input, job)
     return {"analysis_paper_ids": selected, "candidate_count": candidates, "unavailable_candidate_count": candidates - n_selected,
             "evidence_chunk_count": evidence_chunks, "claim_count": len(claims), "assessment_count": len(latest),
             "assessment_statuses": status_counts, "supported_paper_count": len(supported_papers), "qualifying_paper_count": len(qualifying_papers), "provisional_gap_count": gaps,
             "running": bool(run and run["state"] == "running"), "run_state": run,
-            "legacy": bool(claims and not semantic_runs), "stages": stages}
+            "legacy": bool(claims and not semantic_runs), "selection_funnel": funnel,
+            "report_ready": ready, "report_reason": report_reason, "report_kind": kind,
+            "report_filename": report_filename(job.topic, job.id) if kind else None, "progress": progress, "stages": stages}
+
+
+def report_filename(topic: str | None, job_id: str) -> str:
+    """Readable topic plus a short stable job identifier, so same-topic jobs never share a name."""
+    stem = re.sub(r"[^A-Za-z0-9]+", "-", str(topic or "Blindspot-Research")).strip("-")[:96].strip("-") or "Blindspot-Research"
+    short = re.sub(r"[^A-Za-z0-9]", "", str(job_id))[:8] or "job"
+    return f"{stem}-{short}-Report.pdf"

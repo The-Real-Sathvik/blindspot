@@ -30,9 +30,9 @@ from app.services.claim_extraction_v3 import PROMPT_VERSION, NoAdmissiblePassage
 from app.services.cloud_inference import CloudBudget, CloudInferenceRouter, GeminiClient, GroqClient, OpenRouterClient
 from app.services.model_config import AgentModelAssignment, BlindspotModelConfig, InferenceProvider
 from app.services.gap_detection import prepare_packet, run_gap_detection
-from app.services.research_report import build_research_report, render_research_report_pdf
+from app.services.research_report import MissingGlyphError, build_research_report, render_research_report_pdf, report_filename
 from app.services.job_budget import remaining_cloud_budget
-from app.services.job_state import analysis_paper_ids, project as project_job_state, run_state, track_run
+from app.services.job_state import analysis_paper_ids, project as project_job_state, report_kind, run_state, track_run
 from app.services.autonomous_research import AutonomousResearchOrchestrator
 from app.schemas.research import DocumentStatus
 
@@ -92,7 +92,21 @@ def create_app(session_factory=None, discovery_factory=None, fulltext_downloader
         p = link.paper
         url = p.landing_page_url if p.landing_page_url and urlparse(p.landing_page_url).scheme in {"http", "https"} else None
         oa = p.open_access_metadata if isinstance(p.open_access_metadata, dict) else {}
-        return {"id": p.id, "title": p.title, "authors": p.authors, "year": p.publication_year, "source": "OpenAlex + arXiv" if p.openalex_id and p.arxiv_id else ("OpenAlex" if p.openalex_id else ("arXiv" if p.arxiv_id else "Unknown")), "doi": p.doi, "abstract": p.abstract, "landing_page_url": url, "publication_type": p.publication_type, "included": link.included, "analysis_selected": link.analysis_selected if analysis_ids is None else link.paper_id in analysis_ids, "score": link.relevance_score, "selection_reason": link.decision_reason, "status": val(link.status), "open_access": oa.get('is_oa') if isinstance(oa.get('is_oa'), bool) else None, "document": job_document_state(object_session(link), link.research_job_id, p)}
+        document = job_document_state(object_session(link), link.research_job_id, p)
+        selected = link.analysis_selected if analysis_ids is None else link.paper_id in analysis_ids
+        if selected:
+            analysis_reason = "Finalized for analysis after source-verified full text was prepared."
+        elif document.get("status") == "extracted":
+            analysis_reason = "Prepared source text was not selected within this bounded analysis run."
+        elif document.get("attempt", {}).get("outcome") == "failed":
+            analysis_reason = document.get("message") or "Full-text preparation failed."
+        elif document.get("status") in {"unavailable", "unsupported"}:
+            analysis_reason = "No approved full-text source was recorded."
+        elif link.decision_reason:
+            analysis_reason = link.decision_reason
+        else:
+            analysis_reason = "Reason not recorded."
+        return {"id": p.id, "title": p.title, "authors": p.authors, "year": p.publication_year, "source": "OpenAlex + arXiv" if p.openalex_id and p.arxiv_id else ("OpenAlex" if p.openalex_id else ("arXiv" if p.arxiv_id else "Unknown")), "doi": p.doi, "abstract": p.abstract, "landing_page_url": url, "publication_type": p.publication_type, "included": link.included, "analysis_selected": selected, "score": link.relevance_score, "selection_reason": link.decision_reason, "analysis_reason": analysis_reason, "status": val(link.status), "open_access": oa.get('is_oa') if isinstance(oa.get('is_oa'), bool) else None, "document": document}
 
     @app.get("/api/health")
     def health(): return {"status": "ok"}
@@ -104,7 +118,15 @@ def create_app(session_factory=None, discovery_factory=None, fulltext_downloader
 
     @app.get("/api/jobs")
     def jobs(limit: Annotated[int, Query(ge=1, le=100)] = 25, session: Session = Depends(db)):
-        return [job_json(j) for j in session.scalars(select(ResearchJob).order_by(ResearchJob.created_at.desc(), ResearchJob.id).limit(limit))]
+        listed = session.scalars(select(ResearchJob).order_by(ResearchJob.created_at.desc(), ResearchJob.id).limit(limit)).all()
+        ids = [j.id for j in listed]
+
+        def counts(model, column):  # read-only activity counts, used by the sidebar to hide never-started records
+            return dict(session.execute(select(column, func.count()).where(column.in_(ids)).group_by(column)).all()) if ids else {}
+        searches, papers = counts(SearchRun, SearchRun.research_job_id), counts(ResearchJobPaper, ResearchJobPaper.research_job_id)
+        runs = counts(ModelRun, ModelRun.research_job_id)
+        return [{**job_json(j), "activity": {"searches": searches.get(j.id, 0), "papers": papers.get(j.id, 0), "model_runs": runs.get(j.id, 0)}}
+                for j in listed]
 
     @app.get("/api/jobs/{job_id}")
     def job_details(job_id: str, session: Session = Depends(db)):
@@ -471,15 +493,28 @@ def create_app(session_factory=None, discovery_factory=None, fulltext_downloader
 
     @app.get("/api/jobs/{job_id}/report")
     def research_report(job_id: str, session: Session = Depends(db)):
-        job_or_404(session, job_id)
+        job = job_or_404(session, job_id)
+        workflow = project_job_state(session, job_id)
+        kind, reason = report_kind(workflow, job)
+        if kind is None:
+            raise HTTPException(409, reason)
         content = build_research_report(session, job_id)
         return PlainTextResponse(content, media_type='text/markdown; charset=utf-8', headers={'Content-Disposition': f'attachment; filename="blindspot-{job_id}.md"'})
 
     @app.get("/api/jobs/{job_id}/report.pdf")
-    def research_report_pdf(job_id: str, session: Session = Depends(db)):
-        job_or_404(session, job_id)
-        content = render_research_report_pdf(session, job_id)
-        return Response(content, media_type='application/pdf', headers={'Content-Disposition': f'attachment; filename="blindspot-{job_id}.pdf"'})
+    def research_report_pdf(job_id: str, download: bool = False, session: Session = Depends(db)):
+        job = job_or_404(session, job_id)
+        workflow = project_job_state(session, job_id)
+        kind, reason = report_kind(workflow, job)
+        if kind is None:
+            raise HTTPException(409, reason)
+        try:
+            content = render_research_report_pdf(session, job_id)
+        except MissingGlyphError as error:  # a quotation would be altered: refuse rather than substitute characters
+            raise HTTPException(500, str(error)) from error
+        disposition = 'attachment' if download else 'inline'
+        return Response(content, media_type='application/pdf', headers={
+            'Content-Disposition': f'{disposition}; filename="{report_filename(job.topic, job.id)}"', 'X-Blindspot-Report-Kind': kind})
 
     @app.post("/api/jobs/{job_id}/agents/{agent}", dependencies=[Depends(require_local_request)])
     def unavailable_agent(job_id: str, agent: str, session: Session = Depends(db)):

@@ -130,12 +130,10 @@ def test_autonomous_run_rejects_an_exhausted_persisted_cloud_budget(web):
     assert 'exhausted its shared eight-request' in response.json()['detail']
 
 
-def test_partial_report_is_downloadable_and_never_invents_claims(web):
+def test_incomplete_job_report_is_rejected(web):
     client, _ = web
     job_id = client.post('/api/jobs', json={'topic':'Honest partial report'}).json()['id']
     response = client.get(f'/api/jobs/{job_id}/report')
-    assert response.status_code == 200
-    assert response.headers['content-type'].startswith('text/markdown')
-    assert 'Honest partial report' in response.text
-    assert 'No saved source-grounded claims are available.' in response.text
-    assert 'No candidate research gaps were saved.' in response.text
+    assert response.status_code == 409
+    assert response.json()['detail'] == 'Report available after source-verified evidence is prepared.'
+    assert client.get(f'/api/jobs/{job_id}/report.pdf').status_code == 409
