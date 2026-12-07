@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.models.research import (AutomatedProvisionalGap, AutomatedSemanticAssessment, CandidateGap,
     ClaimEvidence, EvidenceChunk, ExtractedClaim, ModelRun, Paper, ResearchJob, ResearchJobPaper, SearchRun, SourceDocument)
+from app.models.research import NoveltyChallenge
 from app.schemas.research import AgentRole, ClaimType
 from app.services import report_layout as L
 from app.services.gap_rules import type_is_reliable
@@ -155,8 +156,14 @@ def build_research_report(session: Session, job_id: str) -> str:
         for reference in sorted(gap.references, key=lambda item: (item.role, item.paper_id, item.claim_id, item.claim_evidence_id)):
             out.extend(_reference_report_line(session, reference))
     for gap in automated_gaps:
+        novelty = session.scalar(select(NoveltyChallenge).where(NoveltyChallenge.gap_id == gap.id).order_by(NoveltyChallenge.searched_at.desc()).limit(1))
         out.extend([f"### {_line(gap.statement)}", "- Validation status: Provisional — Not globally validated.",
                     f"- Automated rationale: {_line(gap.rationale)}", f"- Uncertainty: {_line(gap.uncertainty)}"])
+        if novelty is None:
+            out.append("- Novelty challenge: Not run. This does not imply absence of prior work.")
+        else:
+            out.extend([f"- Novelty challenge: {_line(novelty.outcome.replace('_', ' '))} ({_line(novelty.search_status)} bounded metadata search; not human-verified).",
+                        f"- Novelty-search limitation: {_line(novelty.limitation)}"])
         for reference in sorted(gap.references, key=lambda item: (item.role, item.paper_id, item.claim_id)):
             out.extend(_reference_report_line(session, reference))
 
@@ -351,6 +358,7 @@ class _Gap:
     validation: str
     supporting: list
     counter: list
+    novelty: str | None = None
 
 
 def _collect(session: Session, job_id: str) -> dict:
@@ -398,9 +406,12 @@ def _collect(session: Session, job_id: str) -> dict:
                          f"Recorded validation status: {_status(gap.validation_status)}.", refs(gap.references, False), refs(gap.references, True)))
     for gap in session.scalars(select(AutomatedProvisionalGap).where(AutomatedProvisionalGap.research_job_id == job_id)
                                .order_by(AutomatedProvisionalGap.created_at)).all():
+        novelty = session.scalar(select(NoveltyChallenge).where(NoveltyChallenge.gap_id == gap.id).order_by(NoveltyChallenge.searched_at.desc()).limit(1))
+        novelty_note = ("No bounded novelty challenge was recorded; this does not imply absence of prior work." if novelty is None else
+                        f"Bounded prior-work challenge: {novelty.outcome.replace('_', ' ')} ({novelty.search_status}); {novelty.limitation}")
         gaps.append(_Gap(_line(gap.statement), _line(gap.rationale), None, _line(gap.uncertainty),
                          "Provisional. Proposed automatically and not reviewed by a person; global novelty has not been validated.",
-                         refs(gap.references, False), refs(gap.references, True)))
+                         refs(gap.references, False), refs(gap.references, True), _line(novelty_note)))
     searches = session.scalars(select(SearchRun).where(SearchRun.research_job_id == job_id).order_by(SearchRun.created_at, SearchRun.id)).all()
     return {"job": job, "workflow": workflow, "links": links, "labels": labels, "findings": findings, "gaps": gaps,
             "searches": searches, "coverage": _coverage(session, job.topic, links, labels),
@@ -556,6 +567,7 @@ def _research_blocks(data: dict, session: Session) -> list:
                 ["Counterevidence", gap.counterevidence or ("; ".join(item.text for item in gap.counter) if gap.counter else
                  "None recorded. The candidate was proposed from the saved findings of the analyzed papers; no separate search for "
                  "contradicting literature was run.")],
+                ["Prior-work challenge", gap.novelty or "Not recorded."],
                 ["Related findings", f"{_cap(_count(others, 'other saved finding', 'other saved findings'))} from the supporting papers "
                  "appear under What did we learn?" if gap.supporting else NOT_ESTABLISHED],
                 ["Why it may matter", NOT_ESTABLISHED],

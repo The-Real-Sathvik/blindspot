@@ -30,9 +30,10 @@ function App() {
   const loadJobs=useCallback(async()=>{const data=await request('/jobs?limit=100');setJobs(data);return data;},[]);
   const loadJob=useCallback(async(id,{resetPaper=false}={})=>{
     const call=++sequence.current;
-    const [details,papers,docs,claims,gaps]=await Promise.all(jobPaths(id).map(path=>request(path)));
+    const [details,papers,docs,claims,gaps,novelty]=await Promise.all([...jobPaths(id).map(path=>request(path)),request(`/jobs/${encodeURIComponent(id)}/gaps/novelty`)]);
     if(activeId.current!==id || call!==sequence.current) return;
-    setBundle({jobId:id,details,papers,docs,claims,gaps});
+    const noveltyByGap=Object.fromEntries(novelty.map(item=>[item.gap_id,item]));
+    setBundle({jobId:id,details,papers,docs,claims,gaps:gaps.map(gap=>({...gap,novelty_challenge:noveltyByGap[gap.id]||null}))});
     setPaperId(previous=>!resetPaper && papers.some(p=>p.id===previous) ? previous : (papers.find(p=>p.included===true)?.id || preferredPaperId(papers) || papers[0]?.id || null));
   },[]);
   function chooseJob(id) {
@@ -145,7 +146,7 @@ function App() {
               <AttemptDetails attempts={details.workflow?.stages?.findings?.attempts}/>
             </Milestone>
             <Milestone id="gaps" number="05" title="Research gaps" summary={details.workflow?.stages?.gaps?.measure || (gaps.length?`${gaps.length} provisional ${gaps.length===1?'gap':'gaps'} saved`:'No provisional gap is saved')} state={states.gaps} open={showStage==='gaps'} onToggle={toggleMilestone}>
-              {gaps.length?gaps.map(g=><button className="finding-row gap-row" key={g.id} onClick={()=>setPanel({kind:'gap',gap:g})}><strong>{g.statement}</strong>{g.explanation && <span>{g.explanation}</span>}<span>Provisional — Not globally validated</span><em>Why was this gap proposed?</em></button>):<div className="panel-note"><p>{details.workflow?.stages?.gaps?.detail || 'No provisional research gap is saved.'}</p></div>}
+              {gaps.length?gaps.map(g=><button className="finding-row gap-row" key={g.id} onClick={()=>setPanel({kind:'gap',gap:g})}><strong>{g.statement}</strong>{g.explanation && <span>{g.explanation}</span>}<span>Provisional — Not globally validated</span>{g.novelty_challenge&&<span>Prior-work challenge: {g.novelty_challenge.outcome.replaceAll('_',' ')} · {g.novelty_challenge.search_status} metadata search</span>}<em>Why was this gap proposed?</em></button>):<div className="panel-note"><p>{details.workflow?.stages?.gaps?.detail || 'No provisional research gap is saved.'}</p></div>}
               <p className="muted">A provisional gap is a research question from the analyzed papers. It is not a confirmed novel discovery.</p>
               {reportReady ? <a className="secondary thread-action" href={`/api/jobs/${encodeURIComponent(selected)}/report.pdf?download=1`} download={reportFilename}>{reportLimitations?'Export limitations report':'Export PDF report'}</a> : <span className="report-unavailable" aria-disabled="true">{reportReason}</span>}
             </Milestone>

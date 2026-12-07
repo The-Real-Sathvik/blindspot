@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 
 from sqlalchemy import Boolean, CheckConstraint, DateTime, Enum, Float, ForeignKey, Integer, JSON, String, Text, UniqueConstraint, func
@@ -336,6 +336,43 @@ class AutomatedProvisionalGapReference(Base):
     claim_evidence_id: Mapped[str] = mapped_column(ForeignKey("claim_evidence.id", ondelete="RESTRICT"), nullable=False)
     role: Mapped[str] = mapped_column(String(24), nullable=False)
     gap: Mapped["AutomatedProvisionalGap"] = relationship(back_populates="references")
+
+
+class NoveltyChallenge(Base):
+    """Bounded counterevidence search for one provisional gap; never a novelty proof."""
+    __tablename__ = "novelty_challenges"
+    __table_args__ = (UniqueConstraint("gap_id", "challenge_version", name="uq_novelty_challenge_gap_version"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    gap_id: Mapped[str] = mapped_column(ForeignKey("automated_provisional_gaps.id", ondelete="CASCADE"), nullable=False, index=True)
+    challenge_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    search_status: Mapped[str] = mapped_column(String(32), nullable=False)  # completed, incomplete, failed
+    outcome: Mapped[str] = mapped_column(String(32), nullable=False)  # addressed, partially_addressed, no_clear_match, inconclusive
+    queries: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    limitation: Mapped[str] = mapped_column(Text, nullable=False)
+    error_code: Mapped[Optional[str]] = mapped_column(String(64))
+    searched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    candidates: Mapped[list["NoveltyChallengeCandidate"]] = relationship(cascade="all, delete-orphan", back_populates="challenge")
+
+
+class NoveltyChallengeCandidate(Base):
+    __tablename__ = "novelty_challenge_candidates"
+    __table_args__ = (UniqueConstraint("challenge_id", "identity_key", name="uq_novelty_challenge_candidate_identity"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    challenge_id: Mapped[str] = mapped_column(ForeignKey("novelty_challenges.id", ondelete="CASCADE"), nullable=False)
+    identity_key: Mapped[str] = mapped_column(String(640), nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    doi: Mapped[Optional[str]] = mapped_column(String(512))
+    arxiv_id: Mapped[Optional[str]] = mapped_column(String(128))
+    openalex_id: Mapped[Optional[str]] = mapped_column(String(512))
+    publication_year: Mapped[Optional[int]] = mapped_column(Integer)
+    source_url: Mapped[Optional[str]] = mapped_column(Text)
+    matched_concepts: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    evidence_kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    screening_reason: Mapped[str] = mapped_column(Text, nullable=False)
+    evidence_limitations: Mapped[str] = mapped_column(Text, nullable=False)
+    outcome: Mapped[str] = mapped_column(String(32), nullable=False)
+    published_after_sources: Mapped[Optional[bool]] = mapped_column(Boolean)
+    challenge: Mapped["NoveltyChallenge"] = relationship(back_populates="candidates")
 
 
 class CandidateGap(Timestamped, Base):

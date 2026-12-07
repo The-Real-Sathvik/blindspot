@@ -16,9 +16,12 @@ from app.core.config import ConfigurationError, load_claim_contract, load_cloud_
 from app.db.session import create_session_factory, create_sqlite_engine
 from app.models.research import (AutomatedProvisionalGap, AutomatedSemanticAssessment, CandidateGap, ClaimEvidence,
     EvidenceChunk, ExtractedClaim, ModelRun, Paper, ResearchJob, ResearchJobPaper, SearchRun, SourceDocument)
+from app.models.research import NoveltyChallenge
 from app.schemas.research import AgentRole, ResearchJobCreate
 from app.services.discovery_quality import OpenAlexSourceAdapter, QualityDiscoveryService
 from app.services.openalex import OpenAlexClient
+from app.services.arxiv import ArxivClient
+from app.services.novelty_challenge import ExistingDiscoveryNoveltySource
 from app.services.web_fulltext import PROCESSING_LOCK, acquire as acquire_document, document_state, extract as extract_document
 from app.services.web_fulltext import safe_local_file
 from app.services import web_fulltext
@@ -178,6 +181,8 @@ def create_app(session_factory=None, discovery_factory=None, fulltext_downloader
                     semantic_assignment=semantic_assignment, gap_assignment=gap_assignment,
                     max_claim_papers=3, max_assessment_claims=3, max_gap_runs=2,
                     evidence_selection=load_evidence_selection_mode(), claim_contract=load_claim_contract(),
+                    novelty_source_factory=lambda: ExistingDiscoveryNoveltySource(
+                        OpenAlexSourceAdapter(OpenAlexClient(load_openalex_settings())), ArxivClient()),
                 )
             with track_run(job.id):
                 result = factory().run(session, job)
@@ -188,6 +193,7 @@ def create_app(session_factory=None, discovery_factory=None, fulltext_downloader
                     "claim_failed": result.claim_failed, "assessment_attempted": result.assessment_attempted,
                     "assessment_supported": result.assessment_supported, "assessment_failed": result.assessment_failed,
                     "provisional_gap_outcome": result.provisional_gap_outcome, "cloud_request_limit": 8,
+                    "novelty_challenge_outcome": result.novelty_challenge_outcome,
                     "limitation": result.limitation}
         finally:
             PROCESSING_LOCK.release()
@@ -453,6 +459,15 @@ def create_app(session_factory=None, discovery_factory=None, fulltext_downloader
             session.rollback(); raise HTTPException(503, 'Claim extraction could not be started.') from None
         finally:
             PROCESSING_LOCK.release()
+
+    @app.get("/api/jobs/{job_id}/gaps/novelty")
+    def novelty_challenges(job_id: str, session: Session = Depends(db)):
+        job_or_404(session, job_id)
+        rows = session.scalars(select(NoveltyChallenge).join(AutomatedProvisionalGap).where(
+            AutomatedProvisionalGap.research_job_id == job_id).order_by(NoveltyChallenge.searched_at.desc())).all()
+        return [{"gap_id": row.gap_id, "search_status": row.search_status, "outcome": row.outcome,
+                 "limitation": row.limitation, "error_code": row.error_code, "queries": row.queries,
+                 "candidate_count": len(row.candidates)} for row in rows]
 
     @app.get("/api/jobs/{job_id}/gaps")
     def gaps(job_id: str, session: Session = Depends(db)):

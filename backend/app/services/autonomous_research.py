@@ -6,7 +6,8 @@ from dataclasses import dataclass
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models.research import EvidenceChunk, ExtractedClaim, ModelRun, ResearchJob, ResearchJobPaper, SearchRun, SourceDocument
+from app.models.research import (AutomatedProvisionalGap, EvidenceChunk, ExtractedClaim, ModelRun, NoveltyChallenge,
+    ResearchJob, ResearchJobPaper, SearchRun, SourceDocument)
 from app.schemas.research import JobPaperStatus, JobStatus
 from app.schemas.research import AgentRole
 from app.services.claim_extraction_v3 import NoAdmissiblePassage, PROMPT_VERSION, run_development_extraction
@@ -21,6 +22,8 @@ from app.services.claim_extraction_v4 import run_v4_extraction
 from app.services.evidence_retrieval import RETRIEVAL_VERSION, rank_chunks
 from app.services.discovery_quality import rank_candidates
 from app.services.openalex import NormalizedWork
+from app.services.novelty_challenge import (NoveltyChallengeResult, challenge as challenge_novelty,
+    load_input as novelty_input, persist as persist_novelty)
 
 
 def ranked_chunk_order(chunks, topic: str) -> list:
@@ -51,6 +54,7 @@ class AutonomousRunResult:
     assessment_supported: int = 0
     assessment_failed: int = 0
     provisional_gap_outcome: str | None = None
+    novelty_challenge_outcome: str | None = None
     limitation: str | None = None
 
 
@@ -60,7 +64,7 @@ class AutonomousResearchOrchestrator:
                  semantic_assignment=None, gap_assignment=None, shortlist_limit: int = 5,
                  max_claim_papers: int = 3, max_assessment_claims: int = 3, max_gap_runs: int = 2,
                  max_recovery_papers: int = 3, evidence_selection: str = EVIDENCE_SELECTION_PAGE_ORDER,
-                 claim_contract: str = CLAIM_CONTRACT_V3):
+                 claim_contract: str = CLAIM_CONTRACT_V3, novelty_source_factory=None):
         if evidence_selection not in {EVIDENCE_SELECTION_PAGE_ORDER, EVIDENCE_SELECTION_RANKED}:
             raise ValueError("Unknown evidence selection mode.")
         if claim_contract not in {CLAIM_CONTRACT_V3, CLAIM_CONTRACT_V4}:
@@ -78,6 +82,7 @@ class AutonomousResearchOrchestrator:
         self.max_assessment_claims = max_assessment_claims
         self.max_gap_runs = max_gap_runs
         self.max_recovery_papers = max_recovery_papers
+        self.novelty_source_factory = novelty_source_factory
 
     def run_gap_stage(self, session: Session, job: ResearchJob) -> str | None:
         """Agent 2 over the finalized analysis set. Used by run() and by the gap-only script, so both record identically."""
@@ -97,6 +102,37 @@ class AutonomousResearchOrchestrator:
         except Exception:
             session.rollback()
             return "failed"
+
+    def run_novelty_challenge(self, session: Session, job: ResearchJob, gap_outcome: str | None) -> str | None:
+        """Bounded metadata-only counterevidence search after a saved Agent 2 gap."""
+        if gap_outcome not in {"generated", "reused"} or self.novelty_source_factory is None:
+            return None
+        gap = session.scalar(select(AutomatedProvisionalGap).where(
+            AutomatedProvisionalGap.research_job_id == job.id).order_by(AutomatedProvisionalGap.created_at.desc()).limit(1))
+        if gap is None:
+            return None
+        existing = session.scalar(select(NoveltyChallenge.id).where(NoveltyChallenge.gap_id == gap.id).limit(1))
+        if existing is not None:
+            return "reused"
+        try:
+            if session.in_transaction():
+                session.commit()
+            result = challenge_novelty(novelty_input(session, gap.id), self.novelty_source_factory())
+            persist_novelty(session, gap.id, result)
+            session.commit()
+            return result.outcome
+        except Exception:
+            session.rollback()
+            # Failure is itself meaningful provenance: never leave a gap
+            # looking screened when its bounded challenge could not start.
+            try:
+                persist_novelty(session, gap.id, NoveltyChallengeResult((), (), "inconclusive",
+                    "The bounded prior-work challenge could not be completed; this is not evidence that no prior work exists.",
+                    "challenge_unavailable"))
+                session.commit()
+            except Exception:
+                session.rollback()
+            return "inconclusive"
 
     def run(self, session: Session, job: ResearchJob) -> AutonomousRunResult:
         job.status = JobStatus.PROCESSING
@@ -426,6 +462,7 @@ class AutonomousResearchOrchestrator:
                     assessment_failed += 1
 
         provisional_gap_outcome = self.run_gap_stage(session, job)
+        novelty_challenge_outcome = self.run_novelty_challenge(session, job, provisional_gap_outcome)
 
         job = session.get(ResearchJob, job.id)
         if evidence_ready:
@@ -441,4 +478,4 @@ class AutonomousResearchOrchestrator:
         return AutonomousRunResult(outcome, discovery, processed, evidence_ready, failed, abstract_available,
                                    claim_attempted, claim_accepted, claim_abstained, claim_failed,
                                    assessment_attempted, assessment_supported, assessment_failed,
-                                   provisional_gap_outcome, limitation)
+                                   provisional_gap_outcome, novelty_challenge_outcome, limitation)
