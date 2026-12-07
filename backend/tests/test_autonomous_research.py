@@ -249,9 +249,42 @@ def test_autonomous_recovery_respects_candidate_budget_and_skips_prior_failed_at
     }
     calls = []
     monkeypatch.setattr('app.services.autonomous_research.job_document_state', lambda _s, _j, paper: states[paper.id])
-    monkeypatch.setattr('app.services.autonomous_research.perform_attempt', lambda *_args, **_kwargs: calls.append(True))
+    def attempt(_session, _job_id, paper, operation, **_kwargs):
+        calls.append((paper.id, operation))
+        states[paper.id] = {'status':'downloaded', 'can_acquire':False, 'can_extract':False}
+        return states[paper.id]
+    monkeypatch.setattr('app.services.autonomous_research.perform_attempt', attempt)
     result = AutonomousResearchOrchestrator(lambda: None, max_recovery_papers=1).run(session, job)
-    assert calls == [] and result.evidence_ready == 0 and result.failed_documents == 1
+    # A terminal prior failure is not retried and does not consume the only
+    # download slot needed by the next source-ready candidate.
+    assert calls == [(eligible.id, 'acquire')] and result.evidence_ready == 0 and result.failed_documents == 1
+
+
+def test_autonomous_recovery_skips_unavailable_candidates_without_spending_download_budget(session, monkeypatch):
+    job = ResearchJob(topic='Source-ready recovery')
+    shortlist = Paper(title='Shortlist without source', authors=[], openalex_id='W-short-source', open_access_metadata={})
+    unavailable = Paper(title='Higher ranked unsupported URL', authors=[], openalex_id='W-unavailable', open_access_metadata={})
+    eligible = Paper(title='Lower ranked approved PDF', authors=[], openalex_id='W-approved', open_access_metadata={})
+    outside = Paper(title='Outside bounded recovery', authors=[], openalex_id='W-outside', open_access_metadata={})
+    session.add_all([job,
+        ResearchJobPaper(research_job=job, paper=shortlist, included=True, relevance_score=1),
+        ResearchJobPaper(research_job=job, paper=unavailable, included=False, relevance_score=.9),
+        ResearchJobPaper(research_job=job, paper=eligible, included=False, relevance_score=.8),
+        ResearchJobPaper(research_job=job, paper=outside, included=False, relevance_score=.7),
+    ]); session.flush(); session.add(SearchRun(research_job=job, source_name='fixture', query_text='fixture', requested_limit=4)); session.commit()
+    states = {shortlist.id: {'status':'unavailable', 'can_acquire':False, 'can_extract':False},
+              unavailable.id: {'status':'unavailable', 'can_acquire':False, 'can_extract':False},
+              eligible.id: {'status':'available_for_acquisition', 'can_acquire':True, 'can_extract':False},
+              outside.id: {'status':'available_for_acquisition', 'can_acquire':True, 'can_extract':False}}
+    calls = []
+    monkeypatch.setattr('app.services.autonomous_research.job_document_state', lambda _s, _j, paper: states[paper.id])
+    def attempt(_session, _job_id, paper, operation, **_kwargs):
+        calls.append((paper.id, operation))
+        states[paper.id] = {'status':'downloaded', 'can_acquire':False, 'can_extract':True} if operation == 'acquire' else {'status':'extracted', 'can_acquire':False, 'can_extract':False}
+        return states[paper.id]
+    monkeypatch.setattr('app.services.autonomous_research.perform_attempt', attempt)
+    AutonomousResearchOrchestrator(lambda: None, max_recovery_papers=1).run(session, job)
+    assert calls == [(eligible.id, 'acquire'), (eligible.id, 'extract')]
 
 
 def test_autonomous_recovery_does_not_download_a_known_topic_mismatch(session, monkeypatch):

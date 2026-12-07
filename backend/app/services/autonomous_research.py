@@ -223,7 +223,13 @@ class AutonomousResearchOrchestrator:
             # The visible shortlist remains unchanged. If it yielded no usable
             # evidence, recover through a bounded set of job-associated alternatives.
             candidate_links = list(links)
-            if evidence_ready < min(2, self.shortlist_limit):
+            # A pair is enough to make Agent 2 eligible, but it is not enough
+            # to declare source preparation complete.  Continue through the
+            # existing bounded recovery budget so the finalized analysis set
+            # can contain the best available evidence, up to the shortlist
+            # limit.  This never expands the number of downloads beyond
+            # ``max_recovery_papers``.
+            if evidence_ready < self.shortlist_limit:
                 alternatives = session.scalars(select(ResearchJobPaper).where(
                     ResearchJobPaper.research_job_id == job.id, ResearchJobPaper.included.is_not(True)
                 ).order_by(ResearchJobPaper.relevance_score.desc(), ResearchJobPaper.paper_id)).all()
@@ -252,9 +258,29 @@ class AutonomousResearchOrchestrator:
                 recovery = sorted(alternatives, key=lambda link: (
                     {"confirmed_match": 0, "uncertain": 1, "confirmed_mismatch": 2}[topic_coverage(link)],
                     -(link.relevance_score or 0), readiness(link), link.paper_id))
-                for alternative in recovery[:self.max_recovery_papers]:
+                recovery_attempts = 0
+                for alternative in recovery:
                     if not topic_eligible(alternative):
                         continue
+                    known = job_document_state(session, job.id, alternative.paper)
+                    # Candidates without an approved route, already-terminal
+                    # attempts, and already extracted documents perform no
+                    # acquisition.  They must not consume a scarce download
+                    # attempt ahead of a lower-ranked but source-ready paper.
+                    if known["status"] == "extracted":
+                        state = prepare(alternative)
+                        candidate_links.append(alternative)
+                        if evidence_ready >= self.shortlist_limit:
+                            break
+                        continue
+                    if known.get("attempt", {}).get("outcome") == "failed":
+                        prepare(alternative)
+                        continue
+                    if not (known.get("can_acquire") or known.get("can_extract")):
+                        continue
+                    if recovery_attempts >= self.max_recovery_papers:
+                        break
+                    recovery_attempts += 1
                     state = prepare(alternative)
                     if state["status"] == "extracted":
                         candidate_links.append(alternative)
