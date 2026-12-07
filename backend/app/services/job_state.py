@@ -360,10 +360,12 @@ def project(session: Session, job_id: str) -> dict:
         gaps_state = _stage("not_run", "pending", gap_measure, "Eligible findings exist, but provisional gap detection has not run.")
     elif latest_gap_run.model_config.get("agent_outcome") == "not_comparable":
         verdict = latest_gap_run.model_config.get("comparability") or {}
-        best = max((pair.get("score", 0) for pair in verdict.get("pairs", [])), default=0)
+        pairs = verdict.get("pairs", [])
+        classifications = sorted({str(pair.get("classification") or "insufficient_information") for pair in pairs})
+        classification = ", ".join(item.replace("_", " ") for item in classifications) or "insufficient information"
         gaps_state = _stage("abstained", "finished", gap_measure,
-                            "Not comparable: the papers share too few task, dataset or metric terms "
-                            f"(best pair shares {best}; {verdict.get('threshold', 2)} required), so no gap request was made."
+                            "Not directly comparable: the structured comparison found insufficient documented task, method, dataset, "
+                            f"or metric evidence ({classification}), so no gap request was made."
                             + not_a_no_gap)
     elif latest_gap_run.status.value == "failed":
         category = latest_gap_run.error_category

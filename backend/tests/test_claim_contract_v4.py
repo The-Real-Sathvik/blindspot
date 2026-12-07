@@ -238,6 +238,14 @@ def test_v4_span_selection_is_facet_diverse_and_fits(session, offline):
     assert cloud_request_size(assignment("claim-extraction-v4"), v4.extraction_prompt(selected), v4.ClaimExtractionResponseV4) <= CEILING
 
 
+def test_v4_excludes_high_confidence_flattened_table_spans():
+    flattened = ("Model MuMiN-small MuMiN-medium MuMiN-large Random 40.07% 38.96% 38.79% "
+                 "LaBSE 62.55% 55.85% 57.90% Table 7: Baseline test performance.")
+    prose = "Table 7 reports a macro-average F1-score of 62.55% for the stated baseline."
+    assert v4.is_flattened_table_span(flattened)
+    assert not v4.is_flattened_table_span(prose)
+
+
 def test_v4_no_valid_line_and_abstain_follow_v3_paths(session, offline):
     job = build_job(session, papers=1)
     failed = extract(session, job, MockRunner(v4_reply=lambda _p: "RESULT | E9 | Nothing valid.\nnot a line"))

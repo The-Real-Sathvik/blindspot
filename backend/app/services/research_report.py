@@ -344,8 +344,13 @@ def _inclusion_reasons(session: Session, job_id: str, link: ResearchJobPaper) ->
                            f"and was split into {_count(state['chunk_count'], 'page-linked passage', 'page-linked passages')}.")
         else:
             reasons.append(f"Full text was acquired and split into {_count(state['chunk_count'], 'page-linked passage', 'page-linked passages')}.")
-    reasons.append("Selected within the bounded analysis set." if link.analysis_selected
-                   else "Included in the analysis set derived from saved page-linked evidence.")
+    recovered = link.analysis_selected and "Not selected after topical suitability" in (link.decision_reason or "")
+    if recovered:
+        reasons.append("It was not in the original metadata shortlist, but was finalized for analysis after verified full-text recovery.")
+    elif link.analysis_selected:
+        reasons.append("Selected within the bounded analysis set.")
+    else:
+        reasons.append("Included in the analysis set derived from saved page-linked evidence.")
     return " ".join(reasons)
 
 
@@ -541,8 +546,8 @@ def _research_blocks(data: dict, session: Session) -> list:
                         blocks.append(L.Callout(_line(evidence.quotation_text), label=f"SOURCE EXCERPT · PDF PAGE {evidence.evidence_chunk.page_number}",
                                                 tone="neutral", size=9.4))
 
-    # --- What research gap was proposed? (question, supporting studies, uncertainty)
-    blocks += [L.Heading("What research gap was proposed?"),
+    # A no-gap run is an abstention/eligibility outcome, not an unstated gap.
+    blocks += [L.Heading("What research gap was proposed?" if gaps else "Why no provisional research gap was saved"),
                L.Para("A research-gap candidate is a question proposed from supported findings in the analyzed papers. "
                       "It is a lead for further reading, not a confirmed gap in the literature.")]
     if not gaps:
@@ -574,8 +579,8 @@ def _research_blocks(data: dict, session: Session) -> list:
                 ["Validation status", gap.validation]]
         blocks.append(L.Table(["Aspect", "Recorded information"], rows, [0.25, 0.75], size=9.0))
 
-    # --- Why was this gap proposed? (recorded rationale, evidence strength and the recorded steps)
-    blocks += [L.Heading("Why was this gap proposed?")]
+    # No saved candidate means there is no proposed gap to explain.
+    blocks += [L.Heading("Why was this gap proposed?" if gaps else "How gap eligibility was evaluated")]
     for number, gap in enumerate(gaps, start=1):
         if len(gaps) > 1:
             blocks.append(L.Heading(f"Candidate {number}", 2))

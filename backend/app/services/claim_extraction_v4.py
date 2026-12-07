@@ -74,6 +74,17 @@ _FUTURE_DIRECTION_CUE = re.compile(
     r"plan(?:s|ned)?\s+to|should\s+(?:explore|evaluate|investigate|extend)|could\s+(?:explore|evaluate|investigate|extend))\b",
     re.IGNORECASE,
 )
+# PDF extraction flattens table cells into a text stream.  A caption plus a
+# dense run of numeric cells is not enough to recover reliable row/column
+# semantics, so it must not be offered as a standalone finding span.  This is
+# deliberately narrow: prose which merely cites a table or states one result
+# remains eligible.
+_TABLE_CAPTION = re.compile(r"\btable\s+\d+\s*[:.]", re.IGNORECASE)
+_TABLE_NUMERIC_CELL = re.compile(r"\b\d+(?:\.\d+)?%?\b")
+
+
+def is_flattened_table_span(text: str) -> bool:
+    return bool(_TABLE_CAPTION.search(text) and len(_TABLE_NUMERIC_CELL.findall(text)) >= 4)
 
 
 def type_context_is_plausible(claim_type: ClaimType, statement: str) -> bool:
@@ -154,6 +165,8 @@ def select_spans(chunks: list[EvidenceChunk], topic: str, document: SourceDocume
             continue
         for index, span in enumerate(spans):
             if span.evidence_id in seen or not is_complete_interior_span(spans, index):
+                continue
+            if is_flattened_table_span(span.text):
                 continue
             facets = span_facets(span.text)
             facet = next((name for name in FACETS if name in facets and per_facet[name] < PER_FACET), None)

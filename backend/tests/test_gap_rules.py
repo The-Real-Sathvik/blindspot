@@ -184,8 +184,8 @@ def test_unrelated_papers_are_not_comparable_and_no_request_is_made(session, mon
     assert gap_run(session, job, records, runner) == (None, "not_comparable")  # resume: same verdict, no duplicate record
     assert session.scalar(select(func.count(ModelRun.id)).where(ModelRun.prompt_template_version == GATE_VERSION)) == 1
     stage = gap_stage(session, job)
-    assert stage["status"] == "abstained" and stage["detail"].startswith("Not comparable: the papers share too few task, dataset or metric terms")
-    assert "best pair shares 0; 2 required" in stage["detail"] and "no gap request was made" in stage["detail"]
+    assert stage["status"] == "abstained" and stage["detail"].startswith("Not directly comparable: the structured comparison")
+    assert "insufficient information" in stage["detail"] and "no gap request was made" in stage["detail"]
 
 
 def test_a_gap_citing_no_limitation_or_future_direction_is_not_saved(session, monkeypatch):

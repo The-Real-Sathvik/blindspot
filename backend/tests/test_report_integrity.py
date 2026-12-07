@@ -202,10 +202,28 @@ def test_main_narrative_has_readable_reasons_and_no_raw_ranking_metadata(api):
             "Full text was acquired and split into one page-linked passage. Selected within the bounded analysis set.") in screening
     assert "Metadata completeness: 1.000" in screening and "Relevance score: 0.900" in screening
     assert "(s)" not in narrative  # no database-style plurals in the main text
-    order = ["Research at a glance", "What did we learn?", "What research gap was proposed?", "Why was this gap proposed?",
+    order = ["Research at a glance", "What did we learn?", "Why no provisional research gap was saved", "How gap eligibility was evaluated",
              "What did each analyzed paper contribute?", "How reliable is this conclusion?", "References", APPENDIX_HEADING, SCREENING_HEADING]
     positions = [report.index(heading) for heading in order]
     assert positions == sorted(positions)
+
+
+def test_recovered_analysis_paper_and_no_gap_heading_are_described_honestly(api):
+    client, factory, _ = api
+    with factory() as session:
+        job = ResearchJob(topic="Recovered paper", status=JobStatus.COMPLETED)
+        session.add(job); session.flush()
+        paper, chunk = _paper(session, job, "recovered", evidence_text="A recorded finding.")
+        link = session.scalar(text("SELECT id FROM research_job_papers WHERE research_job_id=:job"), {"job": job.id})
+        session.execute(text("UPDATE research_job_papers SET decision_reason=:reason WHERE id=:id"), {
+            "reason": "Not selected after topical suitability and tie-level diversity review.", "id": link})
+        _claim(session, job, paper, chunk)
+        session.commit(); job_id = job.id
+    report = pdf_text(client.get(f"/api/jobs/{job_id}/report.pdf").content)
+    assert "Why no provisional research gap was saved" in report
+    assert "How gap eligibility was evaluated" in report
+    assert "Why was this gap proposed?" not in report
+    assert "not in the original metadata shortlist, but was finalized for analysis after verified full-text recovery" in report
 
 
 def test_pdf_generation_writes_nothing(api):
