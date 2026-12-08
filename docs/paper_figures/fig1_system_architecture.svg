@@ -1,0 +1,123 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 700" width="900" height="700" font-family="Arial, Helvetica, sans-serif" role="img" aria-label="Fig. 1. Blindspot system architecture">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#333333"/></marker><marker id="arrow-muted" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8A8A8A"/></marker></defs>
+<rect width="900" height="700" fill="#FFFFFF"/>
+<rect x="160" y="18" width="163" height="50" rx="5" fill="#F0F0F0" stroke="#7A7A7A" stroke-width="1.1"/>
+<text x="241.5" y="38.5" font-size="13.5" font-weight="bold" text-anchor="middle" fill="#1A1A1A">OpenAlex API</text>
+<text x="241.5" y="56.0" font-size="12.0" text-anchor="middle" fill="#4D4D4D">scholarly metadata</text>
+<rect x="528" y="18" width="163" height="50" rx="5" fill="#F0F0F0" stroke="#7A7A7A" stroke-width="1.1"/>
+<text x="609.5" y="38.5" font-size="13.5" font-weight="bold" text-anchor="middle" fill="#1A1A1A">Open-access hosts</text>
+<text x="609.5" y="56.0" font-size="12.0" text-anchor="middle" fill="#4D4D4D">arXiv · PMC · PLOS PDFs</text>
+<rect x="145" y="84" width="745" height="518" rx="8" fill="none" stroke="#9A9A9A" stroke-width="1"/>
+<text x="877.0" y="592.0" font-size="12.5" font-weight="bold" text-anchor="end" fill="#4D4D4D">FastAPI backend (Python): sequential, consent-gated pipeline</text>
+<rect x="160" y="118" width="163" height="66" rx="5" fill="#FFFFFF" stroke="#333333" stroke-width="1.2"/>
+<text x="241.5" y="138.8" font-size="13.5" font-weight="bold" text-anchor="middle" fill="#1A1A1A">Paper discovery</text>
+<text x="241.5" y="156.2" font-size="12.0" text-anchor="middle" fill="#4D4D4D">OpenAlex search,</text>
+<text x="241.5" y="171.8" font-size="12.0" text-anchor="middle" fill="#4D4D4D">≤5 expanded queries</text>
+<rect x="344" y="118" width="163" height="66" rx="5" fill="#FFFFFF" stroke="#333333" stroke-width="1.2"/>
+<text x="425.5" y="138.8" font-size="13.5" font-weight="bold" text-anchor="middle" fill="#1A1A1A">Screening</text>
+<text x="425.5" y="156.2" font-size="12.0" text-anchor="middle" fill="#4D4D4D">ranking, suitability,</text>
+<text x="425.5" y="171.8" font-size="12.0" text-anchor="middle" fill="#4D4D4D">topic coverage</text>
+<rect x="528" y="118" width="163" height="66" rx="5" fill="#FFFFFF" stroke="#333333" stroke-width="1.2"/>
+<text x="609.5" y="138.8" font-size="13.5" font-weight="bold" text-anchor="middle" fill="#1A1A1A">PDF acquisition</text>
+<text x="609.5" y="156.2" font-size="12.0" text-anchor="middle" fill="#4D4D4D">approved open-access</text>
+<text x="609.5" y="171.8" font-size="12.0" text-anchor="middle" fill="#4D4D4D">PDF endpoints only</text>
+<rect x="712" y="118" width="163" height="66" rx="5" fill="#FFFFFF" stroke="#333333" stroke-width="1.2"/>
+<text x="793.5" y="138.8" font-size="13.5" font-weight="bold" text-anchor="middle" fill="#1A1A1A">PyMuPDF processing</text>
+<text x="793.5" y="156.2" font-size="12.0" text-anchor="middle" fill="#4D4D4D">page-linked chunks;</text>
+<text x="793.5" y="171.8" font-size="12.0" text-anchor="middle" fill="#4D4D4D">full-text topic check</text>
+<rect x="712" y="220" width="163" height="66" rx="5" fill="#FFFFFF" stroke="#333333" stroke-width="1.2"/>
+<text x="793.5" y="240.8" font-size="13.5" font-weight="bold" text-anchor="middle" fill="#1A1A1A">Evidence selection</text>
+<text x="793.5" y="258.2" font-size="12.0" text-anchor="middle" fill="#4D4D4D">ranked, facet-diverse</text>
+<text x="793.5" y="273.8" font-size="12.0" text-anchor="middle" fill="#4D4D4D">sentence spans</text>
+<rect x="528" y="220" width="163" height="66" rx="5" fill="#FCEBDD" stroke="#E0782F" stroke-width="2.2"/>
+<text x="609.5" y="240.8" font-size="13.5" font-weight="bold" text-anchor="middle" fill="#1A1A1A">Agent 1 (Gemini)</text>
+<text x="609.5" y="258.2" font-size="12.0" text-anchor="middle" fill="#4D4D4D">typed claim extraction,</text>
+<text x="609.5" y="273.8" font-size="12.0" text-anchor="middle" fill="#4D4D4D">≤5 claims per paper</text>
+<rect x="344" y="220" width="163" height="66" rx="5" fill="#FFFFFF" stroke="#333333" stroke-width="1.2"/>
+<text x="425.5" y="240.8" font-size="13.5" font-weight="bold" text-anchor="middle" fill="#1A1A1A">Provenance check</text>
+<text x="425.5" y="258.2" font-size="12.0" text-anchor="middle" fill="#4D4D4D">exact quote, page and</text>
+<text x="425.5" y="273.8" font-size="12.0" text-anchor="middle" fill="#4D4D4D">offsets; else dropped</text>
+<rect x="160" y="220" width="163" height="66" rx="5" fill="#FCEBDD" stroke="#E0782F" stroke-width="2.2"/>
+<text x="241.5" y="240.8" font-size="13.5" font-weight="bold" text-anchor="middle" fill="#1A1A1A">Semantic assessment</text>
+<text x="241.5" y="258.2" font-size="12.0" text-anchor="middle" fill="#4D4D4D">Gemini, batched per</text>
+<text x="241.5" y="273.8" font-size="12.0" text-anchor="middle" fill="#4D4D4D">paper (AI-labelled)</text>
+<rect x="160" y="322" width="163" height="66" rx="5" fill="#FFFFFF" stroke="#333333" stroke-width="1.2"/>
+<text x="241.5" y="342.8" font-size="13.5" font-weight="bold" text-anchor="middle" fill="#1A1A1A">Finding-quality gate</text>
+<text x="241.5" y="360.2" font-size="12.0" text-anchor="middle" fill="#4D4D4D">provenance, referent,</text>
+<text x="241.5" y="375.8" font-size="12.0" text-anchor="middle" fill="#4D4D4D">layout artefacts</text>
+<rect x="344" y="322" width="163" height="66" rx="5" fill="#FFFFFF" stroke="#333333" stroke-width="1.2"/>
+<text x="425.5" y="342.8" font-size="13.5" font-weight="bold" text-anchor="middle" fill="#1A1A1A">Gap eligibility</text>
+<text x="425.5" y="360.2" font-size="12.0" text-anchor="middle" fill="#4D4D4D">≥2 papers; limitation</text>
+<text x="425.5" y="375.8" font-size="12.0" text-anchor="middle" fill="#4D4D4D">or future-work anchor</text>
+<rect x="528" y="322" width="163" height="66" rx="5" fill="#FFFFFF" stroke="#333333" stroke-width="1.2"/>
+<text x="609.5" y="342.8" font-size="13.5" font-weight="bold" text-anchor="middle" fill="#1A1A1A">Comparability gate</text>
+<text x="609.5" y="360.2" font-size="12.0" text-anchor="middle" fill="#4D4D4D">shared task, dataset</text>
+<text x="609.5" y="375.8" font-size="12.0" text-anchor="middle" fill="#4D4D4D">or metric terms</text>
+<rect x="712" y="322" width="163" height="66" rx="5" fill="#FCEBDD" stroke="#E0782F" stroke-width="2.2"/>
+<text x="793.5" y="342.8" font-size="13.5" font-weight="bold" text-anchor="middle" fill="#1A1A1A">Agent 2 (Gemini)</text>
+<text x="793.5" y="360.2" font-size="12.0" text-anchor="middle" fill="#4D4D4D">≤1 provisional gap</text>
+<text x="793.5" y="375.8" font-size="12.0" text-anchor="middle" fill="#4D4D4D">or ABSTAIN</text>
+<rect x="712" y="424" width="163" height="66" rx="5" fill="#FFFFFF" stroke="#333333" stroke-width="1.2"/>
+<text x="793.5" y="444.8" font-size="13.5" font-weight="bold" text-anchor="middle" fill="#1A1A1A">Reference check</text>
+<text x="793.5" y="462.2" font-size="12.0" text-anchor="middle" fill="#4D4D4D">2 distinct papers and</text>
+<text x="793.5" y="477.8" font-size="12.0" text-anchor="middle" fill="#4D4D4D">an anchor, else none</text>
+<rect x="160" y="424" width="531" height="66" rx="5" fill="#FFFFFF" stroke="#333333" stroke-width="1.2"/>
+<text x="425.5" y="444.8" font-size="13.5" font-weight="bold" text-anchor="middle" fill="#1A1A1A">Report and workspace views</text>
+<text x="425.5" y="462.2" font-size="12.0" text-anchor="middle" fill="#4D4D4D">deterministic templates (no LLM synthesis); PDF rendered with PyMuPDF,</text>
+<text x="425.5" y="477.8" font-size="12.0" text-anchor="middle" fill="#4D4D4D">exact Unicode quotations, page citations and recorded no-gap reasons</text>
+<rect x="160" y="520" width="715" height="52" rx="5" fill="#F0F0F0" stroke="#333333" stroke-width="1.2"/>
+<text x="517.5" y="541.5" font-size="13.5" font-weight="bold" text-anchor="middle" fill="#1A1A1A">SQLite (SQLAlchemy) research store</text>
+<text x="517.5" y="559.0" font-size="12.0" text-anchor="middle" fill="#4D4D4D">jobs · papers · documents · page-linked chunks · claims and evidence · assessments · gaps · model-run log</text>
+<rect x="10" y="118" width="120" height="66" rx="5" fill="#FFFFFF" stroke="#333333" stroke-width="1.2"/>
+<text x="70.0" y="138.8" font-size="13.5" font-weight="bold" text-anchor="middle" fill="#1A1A1A">User</text>
+<text x="70.0" y="156.2" font-size="12.0" text-anchor="middle" fill="#4D4D4D">researcher,</text>
+<text x="70.0" y="171.8" font-size="12.0" text-anchor="middle" fill="#4D4D4D">web browser</text>
+<rect x="10" y="220" width="120" height="168" rx="5" fill="#FFFFFF" stroke="#333333" stroke-width="1.2"/>
+<text x="70.0" y="253.0" font-size="13.5" font-weight="bold" text-anchor="middle" fill="#1A1A1A">Web frontend</text>
+<text x="70.0" y="270.5" font-size="12.0" text-anchor="middle" fill="#4D4D4D">React + Vite</text>
+<text x="70.0" y="286.0" font-size="12.0" text-anchor="middle" fill="#4D4D4D"></text>
+<text x="70.0" y="301.5" font-size="12.0" text-anchor="middle" fill="#4D4D4D">sends topic and</text>
+<text x="70.0" y="317.0" font-size="12.0" text-anchor="middle" fill="#4D4D4D">cloud consent;</text>
+<text x="70.0" y="332.5" font-size="12.0" text-anchor="middle" fill="#4D4D4D">shows stages,</text>
+<text x="70.0" y="348.0" font-size="12.0" text-anchor="middle" fill="#4D4D4D">evidence, findings,</text>
+<text x="70.0" y="363.5" font-size="12.0" text-anchor="middle" fill="#4D4D4D">gaps</text>
+<rect x="10" y="424" width="120" height="66" rx="5" fill="#FFFFFF" stroke="#333333" stroke-width="1.2"/>
+<text x="70.0" y="444.8" font-size="13.5" font-weight="bold" text-anchor="middle" fill="#1A1A1A">Outputs</text>
+<text x="70.0" y="462.2" font-size="12.0" text-anchor="middle" fill="#4D4D4D">PDF report and</text>
+<text x="70.0" y="477.8" font-size="12.0" text-anchor="middle" fill="#4D4D4D">web workspace</text>
+<rect x="10" y="520" width="120" height="52" rx="5" fill="#FFFFFF" stroke="#7A7A7A" stroke-width="1.2" stroke-dasharray="5 3"/>
+<text x="70.0" y="534.8" font-size="13.5" font-weight="bold" text-anchor="middle" fill="#1A1A1A">Novelty</text>
+<text x="70.0" y="552.2" font-size="11.0" text-anchor="middle" fill="#4D4D4D">validation:</text>
+<text x="70.0" y="566.8" font-size="11.0" text-anchor="middle" fill="#4D4D4D">future work</text>
+<path d="M241.5,68.0 L241.5,118.0" fill="none" stroke="#333333" stroke-width="1.3" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+<path d="M609.5,68.0 L609.5,118.0" fill="none" stroke="#333333" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M323.0,151.0 L344.0,151.0" fill="none" stroke="#333333" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M323.0,355.0 L344.0,355.0" fill="none" stroke="#333333" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M344.0,253.0 L323.0,253.0" fill="none" stroke="#333333" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M507.0,151.0 L528.0,151.0" fill="none" stroke="#333333" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M507.0,355.0 L528.0,355.0" fill="none" stroke="#333333" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M528.0,253.0 L507.0,253.0" fill="none" stroke="#333333" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M691.0,151.0 L712.0,151.0" fill="none" stroke="#333333" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M691.0,355.0 L712.0,355.0" fill="none" stroke="#333333" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M712.0,253.0 L691.0,253.0" fill="none" stroke="#333333" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M793.5,184.0 L793.5,220.0" fill="none" stroke="#333333" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M241.5,286.0 L241.5,322.0" fill="none" stroke="#333333" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M793.5,388.0 L793.5,424.0" fill="none" stroke="#333333" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M712.0,457.0 L691.0,457.0" fill="none" stroke="#333333" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M475.5,490.0 L475.5,520.0" fill="none" stroke="#333333" stroke-width="1.3" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+<path d="M793.5,490.0 L793.5,520.0" fill="none" stroke="#333333" stroke-width="1.3" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+<path d="M70.0,184.0 L70.0,220.0" fill="none" stroke="#333333" stroke-width="1.3" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+<path d="M130.0,250.0 L150.0,250.0 L150.0,151.0 L160.0,151.0" fill="none" stroke="#333333" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M160.0,457.0 L130.0,457.0" fill="none" stroke="#333333" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M70.0,424.0 L70.0,388.0" fill="none" stroke="#333333" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M70.0,490.0 L70.0,520.0" fill="none" stroke="#8A8A8A" stroke-width="1.3" stroke-dasharray="5 3" marker-end="url(#arrow-muted)"/>
+<rect x="10" y="620" width="880" height="70" rx="5" fill="none" stroke="#C8C8C8" stroke-width="1"/>
+<rect x="22" y="634" width="26" height="16" rx="3" fill="#FCEBDD" stroke="#E0782F" stroke-width="2.2"/>
+<text x="56.0" y="646.5" font-size="11.0" text-anchor="start" fill="#1A1A1A">Request to Google Gemini API (gemini-3.5-flash-lite); ≤8 requests and ≤4,096 output tokens per job</text>
+<rect x="22" y="662" width="26" height="16" rx="3" fill="#FFFFFF" stroke="#333333" stroke-width="1.2"/>
+<text x="56.0" y="674.5" font-size="11.0" text-anchor="start" fill="#1A1A1A">Deterministic local step (no model call)</text>
+<rect x="330" y="662" width="26" height="16" rx="3" fill="#F0F0F0" stroke="#7A7A7A" stroke-width="1.1"/>
+<text x="364.0" y="674.5" font-size="11.0" text-anchor="start" fill="#1A1A1A">External service / persistent store</text>
+<rect x="612" y="662" width="26" height="16" rx="3" fill="#FFFFFF" stroke="#7A7A7A" stroke-width="1.2" stroke-dasharray="5 3"/>
+<text x="646.0" y="674.5" font-size="11.0" text-anchor="start" fill="#1A1A1A">Not implemented (future work)</text>
+</svg>

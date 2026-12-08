@@ -4,7 +4,7 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .coverage
-
+.venv_backup/
 # Local configuration and databases
 .env
 .env.*

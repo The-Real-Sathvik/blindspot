@@ -1,0 +1,10 @@
+warning: in the working copy of '.gitignore', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/app/core/config.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/app/services/autonomous_research.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/app/services/discovery_quality.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/app/services/job_budget.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/app/services/shortlist_suitability.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/tests/test_claim_contract_v4.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/tests/test_gap_rules.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/tests/test_shortlist_suitability.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/tests/test_web_api.py', LF will be replaced by CRLF the next time Git touches it

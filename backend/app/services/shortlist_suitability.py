@@ -36,8 +36,8 @@ def assess_suitability(topic: str, ranked: Sequence["RankedCandidate"]) -> list[
 
 def select_shortlist(candidates: Sequence[SuitabilityCandidate], *, shortlist_size: int) -> list[SuitabilityCandidate]:
     """Choose topical candidates first; use diversity only to break suitability ties."""
-    if not 3 <= shortlist_size <= 5:
-        raise ValueError("shortlist_size must be between 3 and 5.")
+    if not 3 <= shortlist_size <= 8:
+        raise ValueError("shortlist_size must be between 3 and 8.")
     selected: list[SuitabilityCandidate] = []
     seen_contexts: set[str] = set()
     # Uncertain metadata is a bounded, explicitly labelled second screening

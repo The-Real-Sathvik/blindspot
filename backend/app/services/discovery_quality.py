@@ -187,8 +187,8 @@ class QualityDiscoveryService:
     ) -> QualityDiscoveryResult:
         if not 1 <= total_budget <= 30:
             raise ValueError("total_budget must be between 1 and 30.")
-        if not 3 <= shortlist_size <= 5:
-            raise ValueError("shortlist_size must be between 3 and 5.")
+        if not 3 <= shortlist_size <= 8:
+            raise ValueError("shortlist_size must be between 3 and 8.")
         queries = self._expander.expand(research_job.topic)
         per_query = max(1, total_budget // len(queries))
         collected: list[tuple[SearchRun, SourceRecord]] = []

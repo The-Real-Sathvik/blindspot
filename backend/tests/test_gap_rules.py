@@ -11,7 +11,8 @@ from app.models.research import (AutomatedProvisionalGap, AutomatedSemanticAsses
     Paper, ResearchJob, ResearchJobPaper, SourceDocument)
 from app.schemas.research import AgentRole, CitationCheckStatus, ClaimType, ExtractionOutcomeStatus, JobStatus, ModelRunStatus, SemanticSupportStatus
 from app.services import claim_extraction_v4 as v4
-from app.services.automated_provisional_gaps import GATE_VERSION, ProvisionalGapResponse, run as run_gap
+from app.services.automated_provisional_gaps import (GATE_VERSION, PACKET_CAPACITY_VERSION, AutomatedPacket,
+    ProvisionalGapResponse, run as run_gap)
 from app.services.gap_rules import COMPARABILITY_THRESHOLD, NOT_ANCHORED, comparability, structured_comparability
 from app.services.job_state import project
 from app.services.model_config import AgentModelAssignment
@@ -290,3 +291,27 @@ def test_packet_trimming_keeps_an_anchor_when_many_claims_do_not_fit(session, mo
     runner = Runner(lambda: [anchor["evidence_id"], other["evidence_id"]])
     gap, outcome = gap_run(session, job, records, runner)
     assert runner.calls == 1 and outcome == "generated" and gap is not None
+
+
+def test_agent_two_refuses_to_silently_drop_analyzed_papers_for_input_capacity(session, monkeypatch):
+    job = ResearchJob(topic="Packet coverage")
+    session.add(job); session.commit()
+    source = AutomatedPacket(tuple({"paper_id": f"paper-{index}", "anchors": index == 0}
+                                   for index in range(5)), ())
+    fitted = AutomatedPacket(source.supporting[:2], ())
+    monkeypatch.setattr("app.services.automated_provisional_gaps.prepare_packet", lambda *_args, **_kwargs: source)
+    monkeypatch.setattr("app.services.automated_provisional_gaps.fit_packet", lambda *_args, **_kwargs: fitted)
+
+    class Runner:
+        calls = 0
+        def generate(self, *_args):
+            self.calls += 1
+            pytest.fail("capacity-blocked packet must not reach Gemini")
+
+    runner = Runner()
+    gap, outcome = run_gap(session, job_id=job.id, allowed_chunk_ids=frozenset(), assignment=GAP, runner=runner)
+    record = session.scalars(select(ModelRun).where(ModelRun.research_job_id == job.id,
+        ModelRun.prompt_template_version == PACKET_CAPACITY_VERSION)).one()
+    assert gap is None and outcome == "packet_capacity_exceeded" and runner.calls == 0
+    assert record.model_config["source_papers"] == [f"paper-{index}" for index in range(5)]
+    assert record.model_config["fitted_papers"] == ["paper-0", "paper-1"]

@@ -12,7 +12,8 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, object_session
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
-from app.core.config import ConfigurationError, load_claim_contract, load_cloud_inference_settings, load_evidence_selection_mode, load_openalex_settings
+from app.core.config import (CLAIM_CONTRACT_V4, ConfigurationError, load_autonomous_analysis_limits, load_claim_contract,
+    load_cloud_inference_settings, load_evidence_selection_mode, load_openalex_settings)
 from app.db.session import create_session_factory, create_sqlite_engine
 from app.models.research import (AutomatedProvisionalGap, AutomatedSemanticAssessment, CandidateGap, ClaimEvidence,
     EvidenceChunk, ExtractedClaim, ModelRun, Paper, ResearchJob, ResearchJobPaper, SearchRun, SourceDocument)
@@ -159,9 +160,15 @@ def create_app(session_factory=None, discovery_factory=None, fulltext_downloader
             if orchestrator_factory:
                 factory = orchestrator_factory
             else:
-                requests_remaining, output_tokens_remaining = remaining_cloud_budget(session, job.id)
+                limits = load_autonomous_analysis_limits()
+                claim_contract = load_claim_contract()
+                if limits.analysis_papers > 3 and claim_contract != CLAIM_CONTRACT_V4:
+                    raise HTTPException(409, "Deep analysis above three papers requires the typed V4 claim contract.")
+                requests_remaining, output_tokens_remaining = remaining_cloud_budget(
+                    session, job.id, max_requests=limits.cloud_requests,
+                    max_output_tokens=limits.cloud_output_tokens)
                 if requests_remaining <= 0 or output_tokens_remaining < 512:
-                    raise HTTPException(409, "This job has exhausted its shared eight-request or 4096-output-token cloud budget.")
+                    raise HTTPException(409, "This job has exhausted its configured shared cloud request or output-token budget.")
                 settings = load_cloud_inference_settings()
                 assignment = AgentModelAssignment(provider=InferenceProvider.GEMINI, model_tag='gemini-3.5-flash-lite',
                     output_tokens=512, gemini_response_mode='plain_text', prompt_template_version=PROMPT_VERSION)
@@ -169,8 +176,8 @@ def create_app(session_factory=None, discovery_factory=None, fulltext_downloader
                     output_tokens=512, gemini_response_mode='plain_text', prompt_template_version='automated-semantic-assessment-v2')
                 gap_assignment = AgentModelAssignment(provider=InferenceProvider.GEMINI, model_tag='gemini-3.5-flash-lite',
                     output_tokens=512, gemini_response_mode='plain_text', prompt_template_version='automated-provisional-gap-v2')
-                # One shared server-side budget covers all autonomous cloud roles:
-                # three claims, three assessments, and one compact Agent 2 request.
+                # One explicit server-side budget covers extraction, assessment,
+                # and Agent 2. The default remains three/three/two (eight calls).
                 budget = CloudBudget(max_requests=requests_remaining, max_output_tokens_total=output_tokens_remaining)
                 runner = CloudInferenceRouter(BlindspotModelConfig(claim_extraction=assignment,
                     semantic_review=semantic_assignment, gap_detection=gap_assignment), settings,
@@ -179,8 +186,10 @@ def create_app(session_factory=None, discovery_factory=None, fulltext_downloader
                     lambda: discovery_factory() if discovery_factory else QualityDiscoveryService(OpenAlexSourceAdapter(OpenAlexClient(load_openalex_settings())),),
                     downloader_factory=fulltext_downloader_factory, claim_runner=runner, claim_assignment=assignment,
                     semantic_assignment=semantic_assignment, gap_assignment=gap_assignment,
-                    max_claim_papers=3, max_assessment_claims=3, max_gap_runs=2,
-                    evidence_selection=load_evidence_selection_mode(), claim_contract=load_claim_contract(),
+                    shortlist_limit=limits.analysis_papers, max_claim_papers=limits.analysis_papers,
+                    max_assessment_claims=limits.analysis_papers, max_gap_runs=limits.gap_requests,
+                    max_recovery_papers=limits.recovery_attempts,
+                    evidence_selection=load_evidence_selection_mode(), claim_contract=claim_contract,
                     novelty_source_factory=lambda: ExistingDiscoveryNoveltySource(
                         OpenAlexSourceAdapter(OpenAlexClient(load_openalex_settings())), ArxivClient()),
                 )

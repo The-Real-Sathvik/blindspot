@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from app.db.base import Base
 from app.db.session import create_session_factory, create_sqlite_engine
 from app.main import create_app
+from app.services.job_budget import remaining_cloud_budget
 from app.models.research import (AutomatedSemanticAssessment, CandidateGap, CandidateGapReference,
     ClaimEvidence, EvidenceChunk, ExtractedClaim, ModelRun, Paper, ResearchJobPaper, SourceDocument)
 from app.schemas.research import AgentRole, CitationCheckStatus, ClaimType, ModelRunStatus, SemanticSupportStatus
@@ -114,7 +115,7 @@ def test_claim_and_gap_render_with_separate_verification_and_no_secrets(web):
     assert 'Source' in report_text and 'supported' in report_text and 'A possible gap' in report_text
 
 
-def test_autonomous_run_rejects_an_exhausted_persisted_cloud_budget(web):
+def test_autonomous_run_rejects_an_exhausted_persisted_cloud_budget(web, monkeypatch):
     client, factory = web
     job_id = client.post('/api/jobs', json={'topic': 'Persisted cloud budget'}).json()['id']
     with factory() as session:
@@ -125,9 +126,14 @@ def test_autonomous_run_rejects_an_exhausted_persisted_cloud_budget(web):
             for index in range(8)
         ])
         session.commit()
+        assert remaining_cloud_budget(session, job_id) == (0, 0)  # default eight-request plan
+        assert remaining_cloud_budget(session, job_id, max_requests=12, max_output_tokens=6144) == (4, 2048)
+    # Rejection is before cloud-settings/client construction, hence before any
+    # Gemini request can be attempted.
+    monkeypatch.setattr('app.main.load_cloud_inference_settings', lambda: pytest.fail('cloud client must not be created'))
     response = client.post(f'/api/jobs/{job_id}/run', json={'cloud_consent': True})
     assert response.status_code == 409
-    assert 'exhausted its shared eight-request' in response.json()['detail']
+    assert 'exhausted' in response.json()['detail'] and 'cloud' in response.json()['detail']
 
 
 def test_incomplete_job_report_is_rejected(web):

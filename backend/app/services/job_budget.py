@@ -11,7 +11,8 @@ MAX_OUTPUT_TOKENS = 4096
 MIN_OUTPUT_TOKENS_PER_REQUEST = 512
 
 
-def remaining_cloud_budget(session: Session, job_id: str) -> tuple[int, int]:
+def remaining_cloud_budget(session: Session, job_id: str, *, max_requests: int = MAX_REQUESTS,
+                           max_output_tokens: int = MAX_OUTPUT_TOKENS) -> tuple[int, int]:
     """(requests_remaining, output_tokens_remaining) after the job's recorded cloud runs.
 
     Local records (for example the comparability gate) and runs that never
@@ -34,4 +35,4 @@ def remaining_cloud_budget(session: Session, job_id: str) -> tuple[int, int]:
         and type(run.model_config.get("output_tokens", 0)) is int
         and run.model_config.get("output_tokens", 0) > 0
     )
-    return MAX_REQUESTS - len(cloud_runs), MAX_OUTPUT_TOKENS - output_tokens_reserved
+    return max_requests - len(cloud_runs), max_output_tokens - output_tokens_reserved

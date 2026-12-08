@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 384" width="560" height="384" font-family="Arial, Helvetica, sans-serif" role="img" aria-label="Fig. 4. Evidence sentence selection, first-page baseline vs ranked retrieval">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#333333"/></marker><marker id="arrow-muted" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8A8A8A"/></marker></defs>
+<rect width="560" height="384" fill="#FFFFFF"/>
+<rect x="18" y="12" width="14" height="12" rx="2" fill="#595959"/>
+<text x="38.0" y="22.5" font-size="12.0" text-anchor="start" fill="#1A1A1A">First-page baseline (n = 44)</text>
+<rect x="204" y="12" width="14" height="12" rx="2" fill="#E0782F"/>
+<text x="224.0" y="22.5" font-size="12.0" text-anchor="start" fill="#1A1A1A">Ranked retrieval (n = 42)</text>
+<line x1="178.0" y1="40" x2="178.0" y2="306" stroke="#9A9A9A" stroke-width="1"/>
+<text x="178.0" y="322.0" font-size="11.0" text-anchor="middle" fill="#4D4D4D">0%</text>
+<line x1="232.0" y1="40" x2="232.0" y2="306" stroke="#E3E3E3" stroke-width="1"/>
+<text x="232.0" y="322.0" font-size="11.0" text-anchor="middle" fill="#4D4D4D">10%</text>
+<line x1="286.0" y1="40" x2="286.0" y2="306" stroke="#E3E3E3" stroke-width="1"/>
+<text x="286.0" y="322.0" font-size="11.0" text-anchor="middle" fill="#4D4D4D">20%</text>
+<line x1="340.0" y1="40" x2="340.0" y2="306" stroke="#E3E3E3" stroke-width="1"/>
+<text x="340.0" y="322.0" font-size="11.0" text-anchor="middle" fill="#4D4D4D">30%</text>
+<line x1="394.0" y1="40" x2="394.0" y2="306" stroke="#E3E3E3" stroke-width="1"/>
+<text x="394.0" y="322.0" font-size="11.0" text-anchor="middle" fill="#4D4D4D">40%</text>
+<line x1="448.0" y1="40" x2="448.0" y2="306" stroke="#E3E3E3" stroke-width="1"/>
+<text x="448.0" y="322.0" font-size="11.0" text-anchor="middle" fill="#4D4D4D">50%</text>
+<text x="313.0" y="340.0" font-size="11.0" text-anchor="middle" fill="#4D4D4D">Share of selected sentences (AI-labelled)</text>
+<text x="168.0" y="75.0" font-size="12.0" text-anchor="end" fill="#1A1A1A">Substantive + topic-relevant</text>
+<path d="M178,54 H223.14 Q227.14,54 227.14,58 V66 Q227.14,70 223.14,70 H178 Z" fill="#595959"/>
+<text x="232.1" y="66.5" font-size="11.0" text-anchor="start" fill="#1A1A1A">9.1% (4/44)</text>
+<path d="M178,72 H379.74 Q383.74,72 383.74,76 V84 Q383.74,88 379.74,88 H178 Z" fill="#E0782F"/>
+<text x="388.7" y="84.5" font-size="11.0" text-anchor="start" fill="#1A1A1A">38.1% (16/42)</text>
+<text x="168.0" y="127.0" font-size="12.0" text-anchor="end" fill="#1A1A1A">Topic-relevant</text>
+<path d="M178,106 H345.72 Q349.72,106 349.72,110 V118 Q349.72,122 345.72,122 H178 Z" fill="#595959"/>
+<text x="354.7" y="118.5" font-size="11.0" text-anchor="start" fill="#1A1A1A">31.8% (14/44)</text>
+<path d="M178,124 H379.74 Q383.74,124 383.74,128 V136 Q383.74,140 379.74,140 H178 Z" fill="#E0782F"/>
+<text x="388.7" y="136.5" font-size="11.0" text-anchor="start" fill="#1A1A1A">38.1% (16/42)</text>
+<text x="168.0" y="179.0" font-size="12.0" text-anchor="end" fill="#1A1A1A">Results sentences</text>
+<path d="M178,158 H210.72 Q214.72,158 214.72,162 V170 Q214.72,174 210.72,174 H178 Z" fill="#595959"/>
+<text x="219.7" y="170.5" font-size="11.0" text-anchor="start" fill="#1A1A1A">6.8% (3/44)</text>
+<path d="M178,176 H341.40 Q345.40,176 345.40,180 V188 Q345.40,192 341.40,192 H178 Z" fill="#E0782F"/>
+<text x="350.4" y="188.5" font-size="11.0" text-anchor="start" fill="#1A1A1A">31.0% (13/42)</text>
+<text x="168.0" y="231.0" font-size="12.0" text-anchor="end" fill="#1A1A1A">Future-work sentences</text>
+<path d="M178,210 H186.42 Q190.42,210 190.42,214 V222 Q190.42,226 186.42,226 H178 Z" fill="#595959"/>
+<text x="195.4" y="222.5" font-size="11.0" text-anchor="start" fill="#1A1A1A">2.3% (1/44)</text>
+<path d="M178,228 H212.34 Q216.34,228 216.34,232 V240 Q216.34,244 212.34,244 H178 Z" fill="#E0782F"/>
+<text x="221.3" y="240.5" font-size="11.0" text-anchor="start" fill="#1A1A1A">7.1% (3/42)</text>
+<text x="168.0" y="283.0" font-size="12.0" text-anchor="end" fill="#1A1A1A">Limitation sentences</text>
+<text x="183.0" y="274.5" font-size="11.0" text-anchor="start" fill="#1A1A1A">0% (0/44)</text>
+<text x="183.0" y="292.5" font-size="11.0" text-anchor="start" fill="#1A1A1A">0% (0/42)</text>
+<text x="10.0" y="362.0" font-size="11.0" font-style="italic" text-anchor="start" fill="#1A1A1A">AI-labelled offline evaluation; 86 sentences from 13 papers.</text>
+<text x="10.0" y="377.0" font-size="11.0" font-style="italic" text-anchor="start" fill="#4D4D4D">Sentence-selection metrics only: not human-confirmed claim accuracy or validated gap novelty.</text>
+</svg>

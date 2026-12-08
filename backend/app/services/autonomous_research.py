@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models.research import (AutomatedProvisionalGap, EvidenceChunk, ExtractedClaim, ModelRun, NoveltyChallenge,
@@ -14,7 +14,7 @@ from app.services.claim_extraction_v3 import NoAdmissiblePassage, PROMPT_VERSION
 from app.services.document_attempts import job_document_state, perform_attempt
 from app.services.web_claims import ensure_processed_source
 from app.services.automated_semantic_assessment import assess as assess_claim
-from app.services.automated_provisional_gaps import run as run_provisional_gap
+from app.services.automated_provisional_gaps import VERSION as GAP_VERSION, run as run_provisional_gap
 from app.core.config import CLAIM_CONTRACT_V3, CLAIM_CONTRACT_V4, EVIDENCE_SELECTION_PAGE_ORDER, EVIDENCE_SELECTION_RANKED
 from app.models.research import AutomatedSemanticAssessment
 from app.services.automated_batch_assessment import MAX_CLAIMS as BATCH_MAX_CLAIMS, VERSION as BATCH_VERSION, assess_batch
@@ -88,6 +88,11 @@ class AutonomousResearchOrchestrator:
         """Agent 2 over the finalized analysis set. Used by run() and by the gap-only script, so both record identically."""
         if self.claim_runner is None or self.gap_assignment is None or not self.max_gap_runs:
             return None
+        gap_attempts = session.scalar(select(func.count(ModelRun.id)).where(
+            ModelRun.research_job_id == job.id, ModelRun.agent_role == AgentRole.GAP_DETECTION,
+            ModelRun.prompt_template_version == GAP_VERSION)) or 0
+        if gap_attempts >= self.max_gap_runs:
+            return "budget_exhausted"
         allowed = frozenset(session.scalars(select(EvidenceChunk.id).join(SourceDocument)
             .join(ResearchJobPaper, ResearchJobPaper.paper_id == SourceDocument.paper_id)
             .where(ResearchJobPaper.research_job_id == job.id, ResearchJobPaper.analysis_selected.is_(True))).all())

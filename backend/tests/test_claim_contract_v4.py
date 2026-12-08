@@ -4,7 +4,8 @@ import json
 import pytest
 from sqlalchemy import func, select
 
-from app.core.config import CLAIM_CONTRACT_V3, CLAIM_CONTRACT_V4, load_claim_contract
+from app.core.config import (AutonomousAnalysisLimits, CLAIM_CONTRACT_V3, CLAIM_CONTRACT_V4,
+    ConfigurationError, load_claim_contract)
 from app.models.research import (AutomatedSemanticAssessment, ClaimEvidence, EvidenceChunk, ExtractedClaim, ModelRun, Paper,
     ResearchJob, ResearchJobPaper, SearchRun, SourceDocument, VerificationResult)
 from app.schemas.research import AgentRole, ClaimType, DocumentStatus, JobStatus
@@ -62,9 +63,10 @@ class MockRunner:
     Every request reserves on a real CloudBudget (8 requests / 4096 output tokens)
     and must fit the provider admission ceiling, exactly as GeminiClient enforces.
     """
-    def __init__(self, v4_reply=default_v4_reply, batch_reply=default_batch_reply, gap_reply="ABSTAIN"):
+    def __init__(self, v4_reply=default_v4_reply, batch_reply=default_batch_reply, gap_reply="ABSTAIN",
+                 max_requests=8, max_output_tokens=4096):
         self.v4_reply, self.batch_reply, self.gap_reply = v4_reply, batch_reply, gap_reply
-        self.budget = CloudBudget(max_requests=8, max_output_tokens_total=4096)
+        self.budget = CloudBudget(max_requests=max_requests, max_output_tokens_total=max_output_tokens)
         self.calls = []
 
     def generate(self, role, prompt, schema):
@@ -311,6 +313,29 @@ def test_v4_job_stays_within_three_three_two_and_4096_tokens(session, offline):
     assert runner.budget.output_tokens_used <= 4096 and runner.budget.requests_used == len(runner.calls)
     assert result.claim_accepted >= 9 and result.assessment_supported >= 9
     assert session.scalar(select(func.count(ExtractedClaim.id))) == result.claim_accepted
+
+
+@pytest.mark.parametrize(("papers", "requests", "tokens"), [(3, 8, 4096), (5, 12, 6144), (8, 18, 9216)])
+def test_deep_analysis_is_explicitly_bounded_per_paper(session, offline, papers, requests, tokens):
+    limits = AutonomousAnalysisLimits(analysis_papers=papers, recovery_attempts=papers,
+                                      cloud_requests=requests, cloud_output_tokens=tokens)
+    job = build_job(session, papers=papers)
+    runner = MockRunner(max_requests=limits.cloud_requests, max_output_tokens=limits.cloud_output_tokens)
+    result = orchestrate(session, job, runner, contract=CLAIM_CONTRACT_V4,
+                         shortlist_limit=limits.analysis_papers, max_claim_papers=limits.analysis_papers,
+                         max_assessment_claims=limits.analysis_papers, max_gap_runs=limits.gap_requests,
+                         max_recovery_papers=limits.recovery_attempts)
+    assert runner.count(AgentRole.CLAIM_EXTRACTION) == papers
+    assert runner.count(AgentRole.SEMANTIC_REVIEW) == papers
+    assert runner.budget.requests_used <= 2 * papers + limits.gap_requests
+    assert runner.budget.output_tokens_used <= limits.cloud_output_tokens
+    assert result.claim_attempted == papers and result.assessment_attempted == papers
+
+
+def test_deep_analysis_requires_an_explicit_sufficient_budget():
+    assert AutonomousAnalysisLimits().cloud_requests == 8
+    with pytest.raises(ConfigurationError):
+        AutonomousAnalysisLimits(analysis_papers=5, cloud_requests=8, cloud_output_tokens=4096)
 
 
 def test_v3_remains_the_default_and_is_unchanged(session, offline):

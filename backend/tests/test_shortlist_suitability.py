@@ -65,3 +65,13 @@ def test_review_hint_does_not_displace_equally_relevant_unknown_role_candidates(
     ]
     selected = select_shortlist(assess_suitability(TOPIC, rank_candidates(TOPIC, works)), shortlist_size=3)
     assert "W4" not in [item.ranked.work.openalex_id for item in selected]
+
+
+def test_bounded_deep_analysis_shortlist_can_select_eight_relevant_candidates():
+    works = [
+        NormalizedWork(f"W{index}", f"Method {index} for fake news detection on social media", None,
+                       2024, [], "A misinformation classification evaluation.", None, {}, "article")
+        for index in range(8)
+    ]
+    selected = select_shortlist(assess_suitability(TOPIC, rank_candidates(TOPIC, works)), shortlist_size=8)
+    assert len(selected) == 8 and {item.ranked.work.openalex_id for item in selected} == {f"W{index}" for index in range(8)}

@@ -1,0 +1,5 @@
+warning: in the working copy of '.gitignore', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/app/services/finding_quality.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/tests/test_automated_semantic_assessment.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/tests/test_finding_quality.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/tests/test_gap_rules.py', LF will be replaced by CRLF the next time Git touches it

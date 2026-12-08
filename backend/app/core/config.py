@@ -30,6 +30,56 @@ class CloudInferenceSettings:
     free_tier_confirmed: bool = True
 
 
+@dataclass(frozen=True)
+class AutonomousAnalysisLimits:
+    """Explicit, bounded autonomous-analysis capacity.
+
+    Defaults preserve the existing eight-call free-tier plan. Larger analyses
+    are opt-in because every paper needs extraction and assessment before its
+    findings can influence Agent 2.
+    """
+    analysis_papers: int = 3
+    recovery_attempts: int = 3
+    cloud_requests: int = 8
+    cloud_output_tokens: int = 4096
+    gap_requests: int = 2
+
+    def __post_init__(self) -> None:
+        if not 1 <= self.analysis_papers <= 8:
+            raise ConfigurationError("BLINDSPOT_AUTONOMOUS_ANALYSIS_PAPERS must be between 1 and 8.")
+        if not 0 <= self.recovery_attempts <= 8:
+            raise ConfigurationError("BLINDSPOT_AUTONOMOUS_RECOVERY_ATTEMPTS must be between 0 and 8.")
+        if not 0 <= self.gap_requests <= 2:
+            raise ConfigurationError("BLINDSPOT_AUTONOMOUS_GAP_REQUESTS must be between 0 and 2.")
+        required_requests = (2 * self.analysis_papers) + self.gap_requests
+        if not required_requests <= self.cloud_requests <= 18:
+            raise ConfigurationError("BLINDSPOT_AUTONOMOUS_CLOUD_MAX_REQUESTS must cover the plan (maximum 18).")
+        if not required_requests * 512 <= self.cloud_output_tokens <= 9216:
+            raise ConfigurationError("BLINDSPOT_AUTONOMOUS_CLOUD_MAX_OUTPUT_TOKENS must reserve 512 per permitted request (maximum 9216).")
+
+
+def _bounded_env_int(name: str, default: int) -> int:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError as error:
+        raise ConfigurationError(f"{name} must be an integer.") from error
+
+
+def load_autonomous_analysis_limits() -> AutonomousAnalysisLimits:
+    """Load an opt-in deep-analysis plan; the eight-call plan remains default."""
+    load_dotenv(dotenv_path=ENV_FILE, override=False)
+    return AutonomousAnalysisLimits(
+        analysis_papers=_bounded_env_int("BLINDSPOT_AUTONOMOUS_ANALYSIS_PAPERS", 3),
+        recovery_attempts=_bounded_env_int("BLINDSPOT_AUTONOMOUS_RECOVERY_ATTEMPTS", 3),
+        cloud_requests=_bounded_env_int("BLINDSPOT_AUTONOMOUS_CLOUD_MAX_REQUESTS", 8),
+        cloud_output_tokens=_bounded_env_int("BLINDSPOT_AUTONOMOUS_CLOUD_MAX_OUTPUT_TOKENS", 4096),
+        gap_requests=_bounded_env_int("BLINDSPOT_AUTONOMOUS_GAP_REQUESTS", 2),
+    )
+
+
 def load_openalex_settings() -> OpenAlexSettings:
     """Load the OpenAlex key from the project root without logging its value."""
     load_dotenv(dotenv_path=ENV_FILE, override=False)

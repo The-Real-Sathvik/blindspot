@@ -358,6 +358,10 @@ def project(session: Session, job_id: str) -> dict:
                             "limitation or future direction.")
     elif latest_gap_run is None:
         gaps_state = _stage("not_run", "pending", gap_measure, "Eligible findings exist, but provisional gap detection has not run.")
+    elif latest_gap_run.model_config.get("agent_outcome") == "packet_capacity_exceeded":
+        gaps_state = _stage("abstained", "finished", gap_measure,
+                            "Gap analysis was not sent: fitting all eligible analyzed papers would exceed the bounded Agent 2 input limit, "
+                            "so no paper was silently omitted." + not_a_no_gap)
     elif latest_gap_run.model_config.get("agent_outcome") == "not_comparable":
         verdict = latest_gap_run.model_config.get("comparability") or {}
         pairs = verdict.get("pairs", [])

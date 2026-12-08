@@ -259,6 +259,7 @@ def fit_packet(packet: AutomatedPacket, assignment: AgentModelAssignment) -> Aut
 
 
 GATE_VERSION = "automated-provisional-gap-gate-v1"
+PACKET_CAPACITY_VERSION = "automated-provisional-gap-packet-v1"
 
 
 def _comparability_verdict(session: Session, job_id: str, packet: AutomatedPacket) -> dict:
@@ -286,9 +287,33 @@ def _record_not_comparable(session: Session, job_id: str, verdict: dict) -> None
     session.commit()
 
 
+def _record_packet_capacity(session: Session, job_id: str, source: AutomatedPacket, fitted: AutomatedPacket) -> None:
+    """Record that admission would omit a paper; never silently compare a subset."""
+    source_papers = sorted({item["paper_id"] for item in source.supporting})
+    fitted_papers = sorted({item["paper_id"] for item in fitted.supporting})
+    reference = json.dumps({"job_id": job_id, "version": PACKET_CAPACITY_VERSION,
+                            "source_papers": source_papers, "fitted_papers": fitted_papers},
+                           sort_keys=True, separators=(",", ":"))
+    if session.scalar(select(ModelRun.id).where(ModelRun.research_job_id == job_id,
+            ModelRun.prompt_template_version == PACKET_CAPACITY_VERSION,
+            ModelRun.input_reference_hash == safe_hash(reference)).limit(1)) is None:
+        now = datetime.now(timezone.utc)
+        session.add(ModelRun(research_job_id=job_id, agent_role=AgentRole.GAP_DETECTION,
+            model_tag="deterministic-packet-capacity-gate",
+            model_config={"provider": "local", "agent_outcome": "packet_capacity_exceeded",
+                          "source_papers": source_papers, "fitted_papers": fitted_papers},
+            prompt_template_version=PACKET_CAPACITY_VERSION, input_reference_hash=safe_hash(reference),
+            status=ModelRunStatus.SUCCESS, started_at=now, completed_at=now))
+    session.commit()
+
+
 def run(session: Session, *, job_id: str, allowed_chunk_ids: frozenset[str], assignment: AgentModelAssignment, runner):
     """Run the automated-only Agent 2 path. It never reads human reviews."""
-    packet = fit_packet(prepare_packet(session, job_id, allowed_chunk_ids=allowed_chunk_ids), assignment)
+    source_packet = prepare_packet(session, job_id, allowed_chunk_ids=allowed_chunk_ids)
+    packet = fit_packet(source_packet, assignment)
+    if {item["paper_id"] for item in source_packet.supporting} != {item["paper_id"] for item in packet.supporting}:
+        _record_packet_capacity(session, job_id, source_packet, packet)
+        return None, "packet_capacity_exceeded"
     if not packet.eligible or not any(item["anchors"] for item in packet.supporting):
         # Fewer than two qualifying papers, or nothing that could anchor a gap: no request is made.
         return None, "insufficient_evidence"
