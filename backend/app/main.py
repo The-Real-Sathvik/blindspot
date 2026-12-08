@@ -177,7 +177,8 @@ def create_app(session_factory=None, discovery_factory=None, fulltext_downloader
                 gap_assignment = AgentModelAssignment(provider=InferenceProvider.GEMINI, model_tag='gemini-3.5-flash-lite',
                     output_tokens=512, gemini_response_mode='plain_text', prompt_template_version='automated-provisional-gap-v2')
                 # One explicit server-side budget covers extraction, assessment,
-                # and Agent 2. The default remains three/three/two (eight calls).
+                # and Agent 2. The default remains three/three/one within the
+                # existing eight-call envelope.
                 budget = CloudBudget(max_requests=requests_remaining, max_output_tokens_total=output_tokens_remaining)
                 runner = CloudInferenceRouter(BlindspotModelConfig(claim_extraction=assignment,
                     semantic_review=semantic_assignment, gap_detection=gap_assignment), settings,
@@ -476,7 +477,13 @@ def create_app(session_factory=None, discovery_factory=None, fulltext_downloader
             AutomatedProvisionalGap.research_job_id == job_id).order_by(NoveltyChallenge.searched_at.desc())).all()
         return [{"gap_id": row.gap_id, "search_status": row.search_status, "outcome": row.outcome,
                  "limitation": row.limitation, "error_code": row.error_code, "queries": row.queries,
-                 "candidate_count": len(row.candidates)} for row in rows]
+                 "candidate_count": len(row.candidates), "candidates": [
+                     {"title": candidate.title, "doi": candidate.doi, "arxiv_id": candidate.arxiv_id,
+                      "openalex_id": candidate.openalex_id, "source_url": candidate.source_url,
+                      "reason": candidate.screening_reason, "limitations": candidate.evidence_limitations,
+                      "outcome": candidate.outcome}
+                     for candidate in row.candidates
+                 ]} for row in rows]
 
     @app.get("/api/jobs/{job_id}/gaps")
     def gaps(job_id: str, session: Session = Depends(db)):

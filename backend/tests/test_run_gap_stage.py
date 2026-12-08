@@ -27,11 +27,15 @@ def db(tmp_path, monkeypatch):
         job, records = build(session, monkeypatch, "rag", [L, R, F])
         job_id = job.id
         ids = [evidence.id for _, evidence, _ in records]
+        pair = [records[0][0].paper_id, records[1][0].paper_id]
     # The command wrapper is tested independently of the deterministic
     # comparability classifier (covered in test_gap_rules).
-    monkeypatch.setattr("app.services.automated_provisional_gaps._comparability_verdict",
-                        lambda _session, _job_id, packet: {"passed": True, "threshold": 2, "pairs": [],
-                                                           "comparable_papers": sorted({item["paper_id"] for item in packet.supporting})})
+    def comparable(_session, _job_id, packet):
+        papers = [paper_id for paper_id in pair if any(item["paper_id"] == paper_id for item in packet.supporting)]
+        return {"passed": True, "threshold": 2,
+                "pairs": [{"papers": papers[:2], "classification": "comparable_same_question",
+                           "comparable": True, "score": 2}], "comparable_papers": papers[:2]}
+    monkeypatch.setattr("app.services.automated_provisional_gaps._comparability_verdict", comparable)
     yield factory, job_id, ids
     engine.dispose()
 
@@ -76,7 +80,9 @@ def test_runs_agent2_once_and_nothing_else(db):
     assert after[AgentRole.CLAIM_EXTRACTION] == before[AgentRole.CLAIM_EXTRACTION] and after[AgentRole.SEMANTIC_REVIEW] == before[AgentRole.SEMANTIC_REVIEW]
     # A second invocation reuses the recorded attempt; no new request.
     code, lines, _ = invoke(factory, job_id, runner, "--consent")
+    after_reuse, gaps_after_reuse = counts(factory, job_id)
     assert code == 0 and "Gap stage outcome: reused" in lines and len(runner.roles) == 1
+    assert after_reuse == after and gaps_after_reuse == gaps
 
 
 def test_refuses_without_consent(db):

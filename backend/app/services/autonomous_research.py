@@ -14,7 +14,7 @@ from app.services.claim_extraction_v3 import NoAdmissiblePassage, PROMPT_VERSION
 from app.services.document_attempts import job_document_state, perform_attempt
 from app.services.web_claims import ensure_processed_source
 from app.services.automated_semantic_assessment import assess as assess_claim
-from app.services.automated_provisional_gaps import VERSION as GAP_VERSION, run as run_provisional_gap
+from app.services.automated_provisional_gaps import VERSION as GAP_VERSION, run_many as run_provisional_gaps
 from app.core.config import CLAIM_CONTRACT_V3, CLAIM_CONTRACT_V4, EVIDENCE_SELECTION_PAGE_ORDER, EVIDENCE_SELECTION_RANKED
 from app.models.research import AutomatedSemanticAssessment
 from app.services.automated_batch_assessment import MAX_CLAIMS as BATCH_MAX_CLAIMS, VERSION as BATCH_VERSION, assess_batch
@@ -92,18 +92,32 @@ class AutonomousResearchOrchestrator:
             ModelRun.research_job_id == job.id, ModelRun.agent_role == AgentRole.GAP_DETECTION,
             ModelRun.prompt_template_version == GAP_VERSION)) or 0
         if gap_attempts >= self.max_gap_runs:
-            return "budget_exhausted"
+            # A completed standalone attempt may already have persisted a gap.
+            # Reuse it without another provider call; a terminal failure has no
+            # saved gap and remains non-retryable.
+            saved_gap = session.scalar(select(AutomatedProvisionalGap.id).join(
+                ModelRun, AutomatedProvisionalGap.model_run_id == ModelRun.id
+            ).where(
+                AutomatedProvisionalGap.research_job_id == job.id,
+                ModelRun.prompt_template_version == GAP_VERSION,
+            ).limit(1))
+            return "reused" if saved_gap is not None else "already_attempted"
         allowed = frozenset(session.scalars(select(EvidenceChunk.id).join(SourceDocument)
             .join(ResearchJobPaper, ResearchJobPaper.paper_id == SourceDocument.paper_id)
             .where(ResearchJobPaper.research_job_id == job.id, ResearchJobPaper.analysis_selected.is_(True))).all())
         try:
             if session.in_transaction():
                 session.commit()
-            _gap, outcome = run_provisional_gap(
+            gaps, outcomes = run_provisional_gaps(
                 session, job_id=job.id, allowed_chunk_ids=allowed,
-                assignment=self.gap_assignment, runner=self.claim_runner)
+                assignment=self.gap_assignment, runner=self.claim_runner,
+                max_attempts=self.max_gap_runs - gap_attempts)
             session.commit()
-            return outcome
+            if gaps:
+                return "generated"
+            if "reused" in outcomes:
+                return "reused"
+            return outcomes[-1] if outcomes else "insufficient_evidence"
         except Exception:
             session.rollback()
             return "failed"
@@ -112,32 +126,33 @@ class AutonomousResearchOrchestrator:
         """Bounded metadata-only counterevidence search after a saved Agent 2 gap."""
         if gap_outcome not in {"generated", "reused"} or self.novelty_source_factory is None:
             return None
-        gap = session.scalar(select(AutomatedProvisionalGap).where(
-            AutomatedProvisionalGap.research_job_id == job.id).order_by(AutomatedProvisionalGap.created_at.desc()).limit(1))
-        if gap is None:
-            return None
-        existing = session.scalar(select(NoveltyChallenge.id).where(NoveltyChallenge.gap_id == gap.id).limit(1))
-        if existing is not None:
-            return "reused"
-        try:
-            if session.in_transaction():
-                session.commit()
-            result = challenge_novelty(novelty_input(session, gap.id), self.novelty_source_factory())
-            persist_novelty(session, gap.id, result)
-            session.commit()
-            return result.outcome
-        except Exception:
-            session.rollback()
-            # Failure is itself meaningful provenance: never leave a gap
-            # looking screened when its bounded challenge could not start.
+        gaps = session.scalars(select(AutomatedProvisionalGap).where(
+            AutomatedProvisionalGap.research_job_id == job.id).order_by(
+                AutomatedProvisionalGap.created_at, AutomatedProvisionalGap.id).limit(self.max_gap_runs)).all()
+        outcomes = []
+        for gap in gaps:
+            if session.scalar(select(NoveltyChallenge.id).where(NoveltyChallenge.gap_id == gap.id).limit(1)) is not None:
+                continue
             try:
-                persist_novelty(session, gap.id, NoveltyChallengeResult((), (), "inconclusive",
-                    "The bounded prior-work challenge could not be completed; this is not evidence that no prior work exists.",
-                    "challenge_unavailable"))
+                if session.in_transaction():
+                    session.commit()
+                result = challenge_novelty(novelty_input(session, gap.id), self.novelty_source_factory())
+                persist_novelty(session, gap.id, result)
                 session.commit()
+                outcomes.append(result.outcome)
             except Exception:
                 session.rollback()
-            return "inconclusive"
+                # Failure is itself meaningful provenance: never leave a gap
+                # looking screened when its bounded challenge could not start.
+                try:
+                    persist_novelty(session, gap.id, NoveltyChallengeResult((), (), "inconclusive",
+                        "The bounded prior-work challenge could not be completed; this is not evidence that no prior work exists.",
+                        "challenge_unavailable"))
+                    session.commit()
+                except Exception:
+                    session.rollback()
+                outcomes.append("inconclusive")
+        return "reused" if not outcomes and gaps else ("completed" if outcomes else None)
 
     def run(self, session: Session, job: ResearchJob) -> AutonomousRunResult:
         job.status = JobStatus.PROCESSING

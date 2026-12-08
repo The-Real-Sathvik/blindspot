@@ -53,7 +53,17 @@ def plan(session, job) -> tuple[int, str]:
     allowed = frozenset(session.scalars(select(EvidenceChunk.id).join(SourceDocument)
         .join(ResearchJobPaper, ResearchJobPaper.paper_id == SourceDocument.paper_id)
         .where(ResearchJobPaper.research_job_id == job.id, ResearchJobPaper.analysis_selected.is_(True))).all())
-    packet = agent2.fit_packet(agent2.prepare_packet(session, job.id, allowed_chunk_ids=allowed), GAP_ASSIGNMENT)
+    source_packet = agent2.prepare_packet(session, job.id, allowed_chunk_ids=allowed)
+    groups = agent2.comparable_groups(session, job.id, source_packet, maximum=1)
+    if not groups:
+        return 0, "Not comparable: no structured comparability-v2 paper pair is eligible."
+    group = groups[0]
+    packet = agent2.fit_packet(agent2.AutomatedPacket(
+        tuple(item for item in source_packet.supporting if item["paper_id"] in group),
+        tuple(item for item in source_packet.counterevidence if item["paper_id"] in group),
+    ), GAP_ASSIGNMENT)
+    if {item["paper_id"] for item in packet.supporting} != set(group):
+        return 0, "Not sent: fitting the comparable group would omit an analyzed paper."
     if not packet.eligible:
         return 0, "Not eligible: fewer than two papers have a qualifying supported finding."
     if not any(item["anchors"] for item in packet.supporting):
@@ -94,7 +104,8 @@ def main(argv=None, *, session_factory=None, runner_factory=cloud_runner, out=pr
         out(f"Planned requests: {planned} (at most 1). {reason}")
         session.commit()
         runner = runner_factory(1, MIN_OUTPUT_TOKENS_PER_REQUEST)  # capped to exactly one request
-        orchestrator = AutonomousResearchOrchestrator(lambda: None, claim_runner=runner, gap_assignment=GAP_ASSIGNMENT)
+        orchestrator = AutonomousResearchOrchestrator(lambda: None, claim_runner=runner, gap_assignment=GAP_ASSIGNMENT,
+                                                      max_gap_runs=1)
         outcome = orchestrator.run_gap_stage(session, job)
         out(f"Gap stage outcome: {outcome}")
         return 1 if outcome == "failed" else 0

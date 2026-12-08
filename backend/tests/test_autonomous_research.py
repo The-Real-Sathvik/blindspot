@@ -179,7 +179,7 @@ def test_autonomous_hands_saved_claims_to_assessment_then_provisional_gap(sessio
     monkeypatch.setattr('app.services.autonomous_research.job_document_state', lambda *_: {'status': 'extracted'})
     assessed=[]
     monkeypatch.setattr('app.services.autonomous_research.assess_claim', lambda _s, **kw: assessed.append(kw['claim_id']) or SimpleNamespace(outcome='assessed', assessment_id=None, reused=False))
-    monkeypatch.setattr('app.services.autonomous_research.run_provisional_gap', lambda _s, **kw: (None, 'insufficient_evidence'))
+    monkeypatch.setattr('app.services.autonomous_research.run_provisional_gaps', lambda _s, **kw: ((), ('insufficient_evidence',)))
     config = AgentModelAssignment(provider='gemini', model_tag='gemini-3.5-flash-lite', output_tokens=512, gemini_response_mode='prompt_json', prompt_template_version='fixture')
     result = AutonomousResearchOrchestrator(lambda: None, claim_runner=object(), semantic_assignment=config, gap_assignment=config).run(session, job)
     assert len(assessed) == 2 and result.assessment_attempted == 2

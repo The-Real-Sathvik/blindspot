@@ -274,6 +274,19 @@ def _comparability_verdict(session: Session, job_id: str, packet: AutomatedPacke
     return structured_comparability(profiles, job.topic if job else "")
 
 
+def comparable_groups(session: Session, job_id: str, packet: AutomatedPacket, *, maximum: int) -> tuple[frozenset[str], ...]:
+    """Deterministic comparable paper pairs, bounded before any provider call."""
+    verdict = _comparability_verdict(session, job_id, packet)
+    groups = []
+    for pair in verdict.get("pairs", ()):
+        papers = tuple(sorted(pair.get("papers") or ()))
+        if (pair.get("classification") != "comparable_same_question" or len(papers) != 2
+                or not all(any(item["paper_id"] == paper for item in packet.supporting) for paper in papers)):
+            continue
+        groups.append((-(pair.get("score") or 0), papers))
+    return tuple(frozenset(papers) for _score, papers in sorted(set(groups))[:maximum])
+
+
 def _record_not_comparable(session: Session, job_id: str, verdict: dict) -> None:
     """Record a blocked gap attempt locally. No provider is contacted and no cloud budget is used."""
     reference = json.dumps({"job_id": job_id, "version": GATE_VERSION, "verdict": verdict}, sort_keys=True, separators=(",", ":"))
@@ -307,9 +320,15 @@ def _record_packet_capacity(session: Session, job_id: str, source: AutomatedPack
     session.commit()
 
 
-def run(session: Session, *, job_id: str, allowed_chunk_ids: frozenset[str], assignment: AgentModelAssignment, runner):
+def run(session: Session, *, job_id: str, allowed_chunk_ids: frozenset[str], assignment: AgentModelAssignment,
+        runner, paper_ids: frozenset[str] | None = None):
     """Run the automated-only Agent 2 path. It never reads human reviews."""
     source_packet = prepare_packet(session, job_id, allowed_chunk_ids=allowed_chunk_ids)
+    if paper_ids is not None:
+        source_packet = AutomatedPacket(
+            tuple(item for item in source_packet.supporting if item["paper_id"] in paper_ids),
+            tuple(item for item in source_packet.counterevidence if item["paper_id"] in paper_ids),
+        )
     packet = fit_packet(source_packet, assignment)
     if {item["paper_id"] for item in source_packet.supporting} != {item["paper_id"] for item in packet.supporting}:
         _record_packet_capacity(session, job_id, source_packet, packet)
@@ -374,6 +393,11 @@ def run(session: Session, *, job_id: str, allowed_chunk_ids: frozenset[str], ass
             record.model_config = {**record.model_config, "agent_outcome": "abstained", "abstain_reason": NOT_ANCHORED}
             session.commit()
             return None, "not_anchored"
+        if _duplicates_saved_gap(session, job_id, response.statement, references):
+            recorder.succeed(record, output=response.model_dump_json(), metrics=metrics)
+            record.model_config = {**record.model_config, "agent_outcome": "abstained", "abstain_reason": "duplicate_provisional_gap"}
+            session.commit()
+            return None, "duplicate"
         gap = persist(session, job_id=job_id, model_run_id=record.id, allowed_chunk_ids=allowed_chunk_ids, statement=response.statement,
                       rationale=response.rationale, uncertainty=response.uncertainty, references=references)
     except Exception as error:
@@ -389,3 +413,43 @@ def run(session: Session, *, job_id: str, allowed_chunk_ids: frozenset[str], ass
     record.model_config = {**record.model_config, "agent_outcome": "generated"}
     session.commit()
     return gap, "generated"
+
+
+def run_many(session: Session, *, job_id: str, allowed_chunk_ids: frozenset[str], assignment: AgentModelAssignment,
+             runner, max_attempts: int) -> tuple[tuple[AutomatedProvisionalGap, ...], tuple[str, ...]]:
+    """Generate at most one independently grounded candidate per comparable pair.
+
+    Each group is processed sequentially. A reused or local-capacity outcome
+    spends no attempt; a provider-facing terminal outcome does.
+    """
+    if max_attempts <= 0:
+        return (), ()
+    packet = prepare_packet(session, job_id, allowed_chunk_ids=allowed_chunk_ids)
+    groups = comparable_groups(session, job_id, packet, maximum=max_attempts)
+    if not groups:
+        return (), ("insufficient_evidence",)
+    saved, outcomes, attempts = [], [], 0
+    for group in groups:
+        if attempts >= max_attempts:
+            break
+        gap, outcome = run(session, job_id=job_id, allowed_chunk_ids=allowed_chunk_ids,
+                           assignment=assignment, runner=runner, paper_ids=group)
+        outcomes.append(outcome)
+        if outcome not in {"reused", "already_attempted", "packet_capacity_exceeded", "insufficient_evidence", "not_comparable"}:
+            attempts += 1
+        if gap is not None:
+            saved.append(gap)
+    return tuple(saved), tuple(outcomes)
+
+
+def _duplicates_saved_gap(session: Session, job_id: str, statement: str, references: list[dict]) -> bool:
+    """Reject paraphrases over the same two-paper evidence context, conservatively."""
+    words = set(re.findall(r"[a-z0-9]{4,}", statement.casefold()))
+    supporting_papers = {row["paper_id"] for row in references if row.get("role") == "supporting"}
+    for gap in session.scalars(select(AutomatedProvisionalGap).where(AutomatedProvisionalGap.research_job_id == job_id)):
+        prior_words = set(re.findall(r"[a-z0-9]{4,}", gap.statement.casefold()))
+        union = words | prior_words
+        prior_papers = {row.paper_id for row in gap.references if row.role == "supporting"}
+        if union and supporting_papers == prior_papers and len(words & prior_words) / len(union) >= 0.75:
+            return True
+    return False

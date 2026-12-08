@@ -336,6 +336,8 @@ def test_deep_analysis_requires_an_explicit_sufficient_budget():
     assert AutonomousAnalysisLimits().cloud_requests == 8
     with pytest.raises(ConfigurationError):
         AutonomousAnalysisLimits(analysis_papers=5, cloud_requests=8, cloud_output_tokens=4096)
+    assert AutonomousAnalysisLimits(analysis_papers=8, recovery_attempts=8, gap_requests=5,
+                                    cloud_requests=21, cloud_output_tokens=10752).gap_requests == 5
 
 
 def test_v3_remains_the_default_and_is_unchanged(session, offline):

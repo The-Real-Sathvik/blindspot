@@ -12,7 +12,7 @@ from app.models.research import (AutomatedProvisionalGap, AutomatedSemanticAsses
 from app.schemas.research import AgentRole, CitationCheckStatus, ClaimType, ExtractionOutcomeStatus, JobStatus, ModelRunStatus, SemanticSupportStatus
 from app.services import claim_extraction_v4 as v4
 from app.services.automated_provisional_gaps import (GATE_VERSION, PACKET_CAPACITY_VERSION, AutomatedPacket,
-    ProvisionalGapResponse, run as run_gap)
+    ProvisionalGapResponse, run as run_gap, run_many)
 from app.services.gap_rules import COMPARABILITY_THRESHOLD, NOT_ANCHORED, comparability, structured_comparability
 from app.services.job_state import project
 from app.services.model_config import AgentModelAssignment
@@ -315,3 +315,18 @@ def test_agent_two_refuses_to_silently_drop_analyzed_papers_for_input_capacity(s
     assert gap is None and outcome == "packet_capacity_exceeded" and runner.calls == 0
     assert record.model_config["source_papers"] == [f"paper-{index}" for index in range(5)]
     assert record.model_config["fitted_papers"] == ["paper-0", "paper-1"]
+
+
+@pytest.mark.parametrize("groups", [0, 1, 3, 5])
+def test_multiple_gap_groups_are_bounded_and_sequential(session, monkeypatch, groups):
+    job = ResearchJob(topic="Multi-gap fixture")
+    session.add(job); session.commit()
+    packet = AutomatedPacket(({"paper_id": "paper-a", "anchors": True}, {"paper_id": "paper-b", "anchors": False}), ())
+    requested = [frozenset({f"p{index}", f"q{index}"}) for index in range(groups)]
+    calls = []
+    monkeypatch.setattr("app.services.automated_provisional_gaps.prepare_packet", lambda *_args, **_kwargs: packet)
+    monkeypatch.setattr("app.services.automated_provisional_gaps.comparable_groups", lambda *_args, **_kwargs: tuple(requested))
+    monkeypatch.setattr("app.services.automated_provisional_gaps.run", lambda _session, **kwargs: (calls.append(kwargs["paper_ids"]) or (None, "abstained")))
+    saved, outcomes = run_many(session, job_id=job.id, allowed_chunk_ids=frozenset(), assignment=GAP, runner=object(), max_attempts=5)
+    assert saved == () and len(outcomes) == (groups or 1)
+    assert calls == requested

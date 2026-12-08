@@ -42,20 +42,20 @@ class AutonomousAnalysisLimits:
     recovery_attempts: int = 3
     cloud_requests: int = 8
     cloud_output_tokens: int = 4096
-    gap_requests: int = 2
+    gap_requests: int = 1
 
     def __post_init__(self) -> None:
         if not 1 <= self.analysis_papers <= 8:
             raise ConfigurationError("BLINDSPOT_AUTONOMOUS_ANALYSIS_PAPERS must be between 1 and 8.")
         if not 0 <= self.recovery_attempts <= 8:
             raise ConfigurationError("BLINDSPOT_AUTONOMOUS_RECOVERY_ATTEMPTS must be between 0 and 8.")
-        if not 0 <= self.gap_requests <= 2:
-            raise ConfigurationError("BLINDSPOT_AUTONOMOUS_GAP_REQUESTS must be between 0 and 2.")
+        if not 0 <= self.gap_requests <= 5:
+            raise ConfigurationError("BLINDSPOT_AUTONOMOUS_GAP_REQUESTS must be between 0 and 5.")
         required_requests = (2 * self.analysis_papers) + self.gap_requests
-        if not required_requests <= self.cloud_requests <= 18:
-            raise ConfigurationError("BLINDSPOT_AUTONOMOUS_CLOUD_MAX_REQUESTS must cover the plan (maximum 18).")
-        if not required_requests * 512 <= self.cloud_output_tokens <= 9216:
-            raise ConfigurationError("BLINDSPOT_AUTONOMOUS_CLOUD_MAX_OUTPUT_TOKENS must reserve 512 per permitted request (maximum 9216).")
+        if not required_requests <= self.cloud_requests <= 21:
+            raise ConfigurationError("BLINDSPOT_AUTONOMOUS_CLOUD_MAX_REQUESTS must cover the plan (maximum 21).")
+        if not required_requests * 512 <= self.cloud_output_tokens <= 10752:
+            raise ConfigurationError("BLINDSPOT_AUTONOMOUS_CLOUD_MAX_OUTPUT_TOKENS must reserve 512 per permitted request (maximum 10752).")
 
 
 def _bounded_env_int(name: str, default: int) -> int:
@@ -76,7 +76,7 @@ def load_autonomous_analysis_limits() -> AutonomousAnalysisLimits:
         recovery_attempts=_bounded_env_int("BLINDSPOT_AUTONOMOUS_RECOVERY_ATTEMPTS", 3),
         cloud_requests=_bounded_env_int("BLINDSPOT_AUTONOMOUS_CLOUD_MAX_REQUESTS", 8),
         cloud_output_tokens=_bounded_env_int("BLINDSPOT_AUTONOMOUS_CLOUD_MAX_OUTPUT_TOKENS", 4096),
-        gap_requests=_bounded_env_int("BLINDSPOT_AUTONOMOUS_GAP_REQUESTS", 2),
+        gap_requests=_bounded_env_int("BLINDSPOT_AUTONOMOUS_GAP_REQUESTS", 1),
     )
 
 
