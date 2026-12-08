@@ -19,7 +19,7 @@ from app.services.model_runs import safe_hash
 from app.services.gap_rules import NOT_ANCHORED, anchors, structured_comparability, qualifies, type_is_reliable
 from app.schemas.research import ModelRunStatus
 from datetime import datetime, timezone
-from app.services.finding_quality import evaluate as evaluate_finding_quality
+from app.services.finding_quality import classify_topic_relevance, evaluate as evaluate_finding_quality
 
 VERSION = "automated-provisional-gap-v2"
 _REFERENCE_ID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
@@ -90,6 +90,9 @@ class AutomatedPacket:
 
 
 def prepare_packet(session: Session, job_id: str, *, allowed_chunk_ids: frozenset[str]) -> AutomatedPacket:
+    job = session.get(ResearchJob, job_id)
+    if job is None:
+        return AutomatedPacket((), ())
     rows = session.execute(select(ExtractedClaim, ClaimEvidence, EvidenceChunk, SourceDocument, Paper, AutomatedSemanticAssessment, ModelRun)
         .join(ModelRun, ExtractedClaim.model_run_id == ModelRun.id).join(ClaimEvidence, ClaimEvidence.claim_id == ExtractedClaim.id)
         .join(EvidenceChunk, ClaimEvidence.evidence_chunk_id == EvidenceChunk.id).join(SourceDocument, EvidenceChunk.source_document_id == SourceDocument.id)
@@ -114,6 +117,12 @@ def prepare_packet(session: Session, job_id: str, *, allowed_chunk_ids: frozense
         # ambiguous, vague, or layout-contaminated one cannot decide Agent 2.
         if not quality.gap_eligible:
             continue
+        relevance = classify_topic_relevance(job.topic, paper.title, paper.abstract, claim.claim_text, evidence.quotation_text)
+        # Partially relevant material remains visible in the saved findings,
+        # but cannot independently establish comparability, an anchor, or a
+        # cross-paper gap.  Uncertain and off-topic material fail closed.
+        if relevance.status != "directly_relevant":
+            continue
         try: current = eligibility(claim)
         except Exception: continue
         if current != assessment.evidence_snapshot: continue
@@ -124,6 +133,7 @@ def prepare_packet(session: Session, job_id: str, *, allowed_chunk_ids: frozense
               "claim_type":claim.claim_type.value,"typed":type_is_reliable(claim_run),
               "qualifies":qualifies(claim, claim_run),"anchors":anchors(claim, claim_run),
               "provenance_valid":quality.provenance_valid,"quality_codes":quality.codes,
+              "topic_relevance":relevance.status,"topic_concepts":relevance.matched_concepts,
               "context_page":quality.context_page,"context_excerpt":quality.context_excerpt}
         seen.add(claim.id)
         # Untyped (V3) or background-type supported claims never qualify a paper for gap analysis.

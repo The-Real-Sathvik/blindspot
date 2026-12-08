@@ -225,6 +225,8 @@ def test_provisional_gap_requires_two_current_supported_papers_and_persists(sess
         records.append((paper,claim,evidence,chunk,snapshot))
     session.commit()
     monkeypatch.setattr('app.services.automated_provisional_gaps.eligibility', lambda claim: next(row[4] for row in records if row[1].id == claim.id))
+    monkeypatch.setattr('app.services.automated_provisional_gaps.classify_topic_relevance',
+                        lambda *_: SimpleNamespace(status='directly_relevant', matched_concepts=(), missing_concepts=()))
     # This persistence test supplies already-quality-screened findings; the
     # deterministic quality gate has its own integration coverage.
     monkeypatch.setattr('app.services.automated_provisional_gaps.evaluate_finding_quality',
@@ -271,6 +273,8 @@ def test_failed_or_unauthorized_gap_response_is_persisted_as_terminal_failure(se
         records.append((claim,chunk,snapshot))
     session.commit()
     monkeypatch.setattr('app.services.automated_provisional_gaps.eligibility', lambda claim: next(row[2] for row in records if row[0].id == claim.id))
+    monkeypatch.setattr('app.services.automated_provisional_gaps.classify_topic_relevance',
+                        lambda *_: SimpleNamespace(status='directly_relevant', matched_concepts=(), missing_concepts=()))
     monkeypatch.setattr('app.services.automated_provisional_gaps.evaluate_finding_quality',
                         lambda *_: SimpleNamespace(gap_eligible=True, provenance_valid=True, codes=(), context_page=None, context_excerpt=None))
     monkeypatch.setattr('app.services.automated_provisional_gaps._comparability_verdict',
@@ -323,6 +327,8 @@ def test_provisional_gap_persistence_rejects_same_job_non_selected_paper(session
         records.append((paper,claim,evidence,chunk,snapshot,gap_run))
     session.commit()
     monkeypatch.setattr('app.services.automated_provisional_gaps.eligibility', lambda claim: next(row[4] for row in records if row[1].id == claim.id))
+    monkeypatch.setattr('app.services.automated_provisional_gaps.classify_topic_relevance',
+                        lambda *_: SimpleNamespace(status='directly_relevant', matched_concepts=(), missing_concepts=()))
 
     selected_ids=frozenset(row[3].id for row in records[:2])
     selected_refs=[

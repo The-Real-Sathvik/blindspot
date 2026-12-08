@@ -2,6 +2,7 @@
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import func, select
@@ -123,6 +124,10 @@ def build(session, monkeypatch, fixture, types, *, typed=True, comparable=False)
         records.append((claim, evidence, chunk))
     session.commit()
     monkeypatch.setattr("app.services.automated_provisional_gaps.eligibility", lambda claim: snapshots[claim.id])
+    # This fixture exercises gap mechanics; its synthetic claims are already
+    # assumed topic-screened. Topic relevance has dedicated regression tests.
+    monkeypatch.setattr("app.services.automated_provisional_gaps.classify_topic_relevance",
+                        lambda *_: SimpleNamespace(status="directly_relevant", matched_concepts=(), missing_concepts=()))
     return job, records
 
 
@@ -273,6 +278,8 @@ def test_packet_trimming_keeps_an_anchor_when_many_claims_do_not_fit(session, mo
             records.append((claim, evidence, chunk))
     session.commit()
     monkeypatch.setattr("app.services.automated_provisional_gaps.eligibility", lambda claim: snapshots[claim.id])
+    monkeypatch.setattr("app.services.automated_provisional_gaps.classify_topic_relevance",
+                        lambda *_: SimpleNamespace(status="directly_relevant", matched_concepts=(), missing_concepts=()))
     allowed = frozenset(r[2].id for r in records)
     packet = prepare_packet(session, job.id, allowed_chunk_ids=allowed)
     fitted = fit_packet(packet, GAP)
