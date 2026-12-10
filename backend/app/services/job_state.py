@@ -8,6 +8,7 @@ skipped or ineligible step is never described as a "no gap" result.
 from __future__ import annotations
 
 from contextlib import contextmanager
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 import re
 
@@ -138,11 +139,41 @@ def _stage(status: str, processing: str, measure: str, detail: str | None) -> di
 def _selection_funnel(session: Session, job_id: str, links: list[ResearchJobPaper], selected: set[str], claims: list[ExtractedClaim]) -> dict:
     """Counts based solely on persisted job links and document checkpoints."""
     states = {link.paper_id: job_document_state(session, job_id, link.paper) for link in links}
-    eligible = sum(bool(state.get("can_acquire") or state.get("can_extract") or state.get("status") in {"downloaded", "extracted"}) for state in states.values())
+    attempts = session.scalars(select(DocumentProcessingAttempt).where(
+        DocumentProcessingAttempt.research_job_id == job_id,
+    )).all()
+    attempted_download_papers = {attempt.paper_id for attempt in attempts if attempt.operation == "acquire"}
+    eligible = sum(bool(state.get("can_acquire") or state.get("can_extract") or state.get("status") in {"downloaded", "extracted"}
+                        or paper_id in attempted_download_papers) for paper_id, state in states.items())
     prepared = sum(state.get("status") == "extracted" for state in states.values())
     analyzed = len({claim.paper_id for claim in claims})
+    rejection_reasons: Counter[str] = Counter()
+    for link in links:
+        state = states[link.paper_id]
+        decision = link.decision_reason or ""
+        if "Topic coverage classification: confirmed_mismatch" in decision:
+            rejection_reasons["topic_mismatch"] += 1
+        elif state.get("attempt", {}).get("outcome") == "failed":
+            rejection_reasons[f"acquisition_failed:{state['attempt'].get('code') or 'unknown'}"] += 1
+        elif state.get("status") == "unsupported":
+            resolution = state.get("source_resolution") if isinstance(state.get("source_resolution"), dict) else {}
+            category = {"unsafe_url": "invalid_or_unsafe_url", "unsupported_adapter": "unsupported_source_adapter"}.get(
+                resolution.get("eligibility"), "unsupported_source_route")
+            rejection_reasons[category] += 1
+        elif state.get("status") == "unavailable":
+            rejection_reasons["no_oa_location"] += 1
+    remaining = sum(
+        paper_id not in attempted_download_papers
+        and bool(state.get("can_acquire") or state.get("can_extract"))
+        and state.get("status") not in {"extracted", "failed"}
+        for paper_id, state in states.items()
+    )
     return {"discovered": len(links), "screened": sum(link.status.value != "discovered" for link in links),
             "eligible_for_full_text": eligible, "successfully_prepared": prepared,
+            "attempted_downloads": len(attempted_download_papers),
+            "valid_pdfs": sum(state.get("status") in {"downloaded", "extracted"} for state in states.values()),
+            "remaining_unattempted_eligible": remaining,
+            "rejection_reasons": dict(sorted(rejection_reasons.items())),
             "finalized_for_analysis": len(selected), "actually_analyzed": analyzed}
 
 
@@ -248,9 +279,9 @@ def project(session: Session, job_id: str) -> dict:
 
     # --- Stage 2: discovery and full-text preparation ------------------------
     prep_measure = f"{n_selected} of {_plural(candidates, 'candidate')} analyzed"
-    coverage_failures = sorted({reason.split("Topic coverage classification: confirmed_mismatch; explicitly negated required concept(s): ", 1)[1].rstrip(".")
+    coverage_failures = sorted({reason.split("Topic coverage classification: confirmed_mismatch; ", 1)[1].rstrip(".")
                                 for link in links for reason in [link.decision_reason or ""]
-                                if "Topic coverage classification: confirmed_mismatch; explicitly negated required concept(s): " in reason})
+                                if "Topic coverage classification: confirmed_mismatch; " in reason})
     uncertain_selected = sum("Topic coverage classification: uncertain" in (link.decision_reason or "")
                              for link in links if link.paper_id in selected_set)
     uncertain_prepared = sum("Full-text second screening classification: uncertain" in (link.decision_reason or "")

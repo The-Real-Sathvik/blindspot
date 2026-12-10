@@ -76,6 +76,38 @@ def test_structured_comparability_requires_task_and_evaluation_evidence():
     assert not missing_evaluation["passed"] and missing_evaluation["pairs"][0]["classification"] == "related_not_directly_comparable"
 
 
+def test_structured_comparability_accepts_explicit_provenanced_context_not_keyword_overlap():
+    profiles = {
+        "a": {"title": "Secure code paper", "abstract": "", "findings": [], "comparison_context": [
+            {"facet": "task", "term": "secure_code_generation"},
+            {"facet": "task", "term": "secure_code_benchmark_evaluation"},
+            {"facet": "metric", "term": "security_evaluation"},
+        ]},
+        "b": {"title": "Another secure code paper", "abstract": "", "findings": [], "comparison_context": [
+            {"facet": "task", "term": "secure_code_generation"},
+            {"facet": "task", "term": "secure_code_benchmark_evaluation"},
+            {"facet": "metric", "term": "security_evaluation"},
+        ]},
+    }
+    verdict = structured_comparability(profiles, "Benchmarking code-generation models for secure Python programming tasks")
+    assert verdict["passed"]
+    assert verdict["pairs"][0]["classification"] == "comparable_same_question"
+
+
+def test_comparison_context_is_paper_local_and_one_sided_context_cannot_pass():
+    profiles = {
+        "a": {"title": "Paper A", "abstract": "", "findings": [], "comparison_context": [
+            {"facet": "task", "term": "secure_code_generation"},
+            {"facet": "task", "term": "secure_code_benchmark_evaluation"},
+            {"facet": "metric", "term": "security_evaluation"},
+        ]},
+        "b": {"title": "Paper B", "abstract": "", "findings": [], "comparison_context": []},
+    }
+    verdict = structured_comparability(profiles, "Benchmarking code-generation models for secure Python programming tasks")
+    assert not verdict["passed"]
+    assert verdict["pairs"][0]["classification"] == "insufficient_information"
+
+
 class Runner:
     def __init__(self, choose):
         self.choose, self.calls = choose, 0
@@ -192,6 +224,32 @@ def test_unrelated_papers_are_not_comparable_and_no_request_is_made(session, mon
     stage = gap_stage(session, job)
     assert stage["status"] == "abstained" and stage["detail"].startswith("Not directly comparable: the structured comparison")
     assert "insufficient information" in stage["detail"] and "no gap request was made" in stage["detail"]
+
+
+def test_run_many_persists_a_non_comparable_terminal_outcome_without_a_provider_call(session, monkeypatch):
+    """The autonomous multi-gap route must not leave an eligible job as 'not run'."""
+    job, records = build(session, monkeypatch, "drl", [L, R])
+    # The production allowlist is made of EvidenceChunk IDs, not ClaimEvidence
+    # link IDs.  Use the same identity type as the direct gap-run helper.
+    allowed = frozenset(chunk.id for _claim, _evidence, chunk in records)
+    runner = Runner(lambda: [])
+    gaps, outcomes = run_many(session, job_id=job.id, allowed_chunk_ids=allowed,
+                              assignment=GAP, runner=runner, max_attempts=1)
+    assert gaps == () and outcomes == ("not_comparable",) and runner.calls == 0
+    gate = session.scalars(select(ModelRun).where(ModelRun.research_job_id == job.id,
+        ModelRun.prompt_template_version == GATE_VERSION)).one()
+    assert gate.model_config["agent_outcome"] == "not_comparable"
+    stage = project(session, job.id)["stages"]["gaps"]
+    assert stage["status"] == "abstained" and "Not directly comparable" in stage["detail"]
+    # Resume neither duplicates the deterministic checkpoint nor reaches the
+    # provider, so it cannot consume a shared cloud-budget slot.
+    again, repeated = run_many(session, job_id=job.id, allowed_chunk_ids=allowed,
+                               assignment=GAP, runner=runner, max_attempts=1)
+    assert again == () and repeated == ("not_comparable",) and runner.calls == 0
+    assert session.scalar(select(func.count(ModelRun.id)).where(
+        ModelRun.research_job_id == job.id,
+        ModelRun.prompt_template_version == GATE_VERSION,
+    )) == 1
 
 
 def test_a_gap_citing_no_limitation_or_future_direction_is_not_saved(session, monkeypatch):
@@ -326,6 +384,11 @@ def test_multiple_gap_groups_are_bounded_and_sequential(session, monkeypatch, gr
     calls = []
     monkeypatch.setattr("app.services.automated_provisional_gaps.prepare_packet", lambda *_args, **_kwargs: packet)
     monkeypatch.setattr("app.services.automated_provisional_gaps.comparable_groups", lambda *_args, **_kwargs: tuple(requested))
+    # The zero-group branch re-checks the deterministic verdict to distinguish
+    # an ineligible packet from a recorded non-comparable outcome.  This
+    # bounded orchestration fixture has no persisted Paper rows by design.
+    monkeypatch.setattr("app.services.automated_provisional_gaps._comparability_verdict",
+                        lambda *_args, **_kwargs: {"passed": True})
     monkeypatch.setattr("app.services.automated_provisional_gaps.run", lambda _session, **kwargs: (calls.append(kwargs["paper_ids"]) or (None, "abstained")))
     saved, outcomes = run_many(session, job_id=job.id, allowed_chunk_ids=frozenset(), assignment=GAP, runner=object(), max_attempts=5)
     assert saved == () and len(outcomes) == (groups or 1)

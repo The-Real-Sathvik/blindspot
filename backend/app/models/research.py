@@ -370,6 +370,10 @@ class NoveltyChallengeCandidate(Base):
     evidence_kind: Mapped[str] = mapped_column(String(32), nullable=False)
     screening_reason: Mapped[str] = mapped_column(Text, nullable=False)
     evidence_limitations: Mapped[str] = mapped_column(Text, nullable=False)
+    # Immutable source metadata actually supplied to the screening heuristic.
+    # Null is reserved for historical rows created before evidence retention.
+    screening_evidence: Mapped[Optional[dict]] = mapped_column(JSON, deferred=True)
+    screening_evidence_version: Mapped[Optional[str]] = mapped_column(String(64), deferred=True)
     outcome: Mapped[str] = mapped_column(String(32), nullable=False)
     published_after_sources: Mapped[Optional[bool]] = mapped_column(Boolean)
     challenge: Mapped["NoveltyChallenge"] = relationship(back_populates="candidates")

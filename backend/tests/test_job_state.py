@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 
-from app.models.research import (AutomatedProvisionalGap, AutomatedSemanticAssessment, ClaimEvidence, EvidenceChunk,
+from app.models.research import (AutomatedProvisionalGap, AutomatedSemanticAssessment, ClaimEvidence, DocumentProcessingAttempt, EvidenceChunk,
     ExtractedClaim, ModelRun, Paper, ResearchJob, ResearchJobPaper, SourceDocument)
 from app.schemas.research import (AgentRole, CitationCheckStatus, ClaimType, ExtractionOutcomeStatus, JobStatus,
     ModelRunStatus, SemanticSupportStatus)
@@ -110,6 +110,42 @@ def test_legacy_job_with_claim_runs_but_no_selection_is_still_derived(session):
     _run(session, job, AgentRole.CLAIM_EXTRACTION, outcome=ExtractionOutcomeStatus.NO_CLAIMS)
     session.commit()
     assert project(session, job.id)["analysis_paper_ids"] == [paper.id]
+
+
+def test_selection_funnel_reports_source_coverage_without_mutating_job_records(session):
+    """Coverage explanations distinguish unavailable routes, failed downloads, and remaining approved work."""
+    job = _job(session, "coverage funnel")
+    prepared, _, _ = _paper(session, job, 0, selected=True)
+    unavailable = Paper(title="No permitted route", authors=[], openalex_id="W-funnel-none", open_access_metadata={})
+    unsupported = Paper(title="Landing page only", authors=[], openalex_id="W-funnel-host",
+                        open_access_metadata={"is_oa": True, "oa_url": "https://example.org/paper"})
+    pending = Paper(title="Approved arXiv PDF", authors=[], openalex_id="W-funnel-pending",
+                    open_access_metadata={"is_oa": True, "oa_url": "https://arxiv.org/pdf/2401.00001"})
+    failed = Paper(title="Failed approved PDF", authors=[], openalex_id="W-funnel-failed",
+                   open_access_metadata={"is_oa": True, "oa_url": "https://arxiv.org/pdf/2401.00002"})
+    session.add_all([
+        ResearchJobPaper(research_job=job, paper=unavailable, included=False),
+        ResearchJobPaper(research_job=job, paper=unsupported, included=False),
+        ResearchJobPaper(research_job=job, paper=pending, included=False),
+        ResearchJobPaper(research_job=job, paper=failed, included=False),
+    ])
+    session.flush()
+    session.add(DocumentProcessingAttempt(research_job_id=job.id, paper_id=failed.id, operation="acquire",
+                                          outcome="failed", stage="download", error_code="download_timeout",
+                                          retryable=True, started_at=NOW, completed_at=NOW))
+    session.commit()
+
+    funnel = project(session, job.id)["selection_funnel"]
+
+    assert funnel["discovered"] == 5
+    assert funnel["eligible_for_full_text"] == 3  # prepared, pending, and the failed approved source
+    assert funnel["attempted_downloads"] == 1 and funnel["valid_pdfs"] == 1
+    assert funnel["remaining_unattempted_eligible"] == 1
+    assert funnel["rejection_reasons"] == {
+        "acquisition_failed:download_timeout": 1,
+        "no_oa_location": 1,
+        "unsupported_source_adapter": 1,
+    }
 
 
 def test_findings_statuses_distinguish_not_run_failed_and_abstained(session):

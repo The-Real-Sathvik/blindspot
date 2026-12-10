@@ -213,6 +213,17 @@ def test_v4_rejects_nonprospective_text_labelled_as_future_direction(session, of
     assert claim is not None and claim.claim_type is ClaimType.FUTURE_DIRECTION
 
 
+def test_v4_rejects_historical_future_work_as_an_author_direction():
+    assert not v4.type_context_is_plausible(
+        ClaimType.FUTURE_DIRECTION,
+        "Other future work attempted to tackle this problem by generating GN-GloVe.",
+    )
+    assert v4.type_context_is_plausible(
+        ClaimType.FUTURE_DIRECTION,
+        "In future work, we plan to evaluate the proposed method on additional datasets.",
+    )
+
+
 def test_v4_saves_types_and_exact_provenance(session, offline):
     job = build_job(session, papers=1)
     result = extract(session, job, MockRunner())
@@ -235,7 +246,7 @@ def test_v4_span_selection_is_facet_diverse_and_fits(session, offline):
     chunks = session.scalars(select(EvidenceChunk).where(EvidenceChunk.source_document_id == document.id)).all()
     selected = v4.select_spans(chunks, TOPIC, document, assignment("claim-extraction-v4"), lambda chunk, _d: chunk.text)
     facets = [item.facet for item in selected]
-    assert set(facets) >= {"result", "limitation", "method", "future_work"} and max(facets.count(f) for f in set(facets)) <= v4.PER_FACET
+    assert set(facets) >= {"result", "dataset", "limitation", "method", "future_work"} and max(facets.count(f) for f in set(facets)) <= v4.PER_FACET
     assert [item.label for item in selected] == [f"E{i}" for i in range(1, len(selected) + 1)]
     assert cloud_request_size(assignment("claim-extraction-v4"), v4.extraction_prompt(selected), v4.ClaimExtractionResponseV4) <= CEILING
 

@@ -44,7 +44,10 @@ MAX_LINES = 5
 MAX_CLAIM_CHARS = 240
 MAX_SPANS = 8
 PER_FACET = 2
-FACETS = ("result", "limitation", "method", "future_work")
+# Dataset evidence is needed for cross-paper comparability.  It was already
+# detected by ``span_facets`` but omitted here, so it could never receive one
+# of the bounded V4 extraction slots.
+FACETS = ("result", "dataset", "limitation", "method", "future_work")
 TYPE_MAP = {
     "METHOD": ClaimType.METHODOLOGY,
     "DATASET": ClaimType.DATASET,
@@ -74,6 +77,12 @@ _FUTURE_DIRECTION_CUE = re.compile(
     r"plan(?:s|ned)?\s+to|should\s+(?:explore|evaluate|investigate|extend)|could\s+(?:explore|evaluate|investigate|extend))\b",
     re.IGNORECASE,
 )
+_HISTORICAL_FUTURE_REFERENCE = re.compile(
+    r"\b(?:other|prior|previous|earlier|past)\s+future\s+work\b|"
+    r"\bfuture\s+work\s+(?:attempted|has|have|was|were)\b|"
+    r"\bfollowing\s+on\s+the\s+footsteps\b",
+    re.IGNORECASE,
+)
 # PDF extraction flattens table cells into a text stream.  A caption plus a
 # dense run of numeric cells is not enough to recover reliable row/column
 # semantics, so it must not be offered as a standalone finding span.  This is
@@ -94,7 +103,11 @@ def type_context_is_plausible(claim_type: ClaimType, statement: str) -> bool:
     direction when the model's own concise statement contains no prospective
     cue at all; source/evidence and semantic validation remain separate.
     """
-    return claim_type is not ClaimType.FUTURE_DIRECTION or bool(_FUTURE_DIRECTION_CUE.search(statement))
+    if claim_type is not ClaimType.FUTURE_DIRECTION:
+        return True
+    # A survey's historical account of another study is not its authors'
+    # prospective direction and cannot anchor a new cross-paper gap.
+    return bool(_FUTURE_DIRECTION_CUE.search(statement)) and not bool(_HISTORICAL_FUTURE_REFERENCE.search(statement))
 
 
 def parse_gemini_plain_text_response_v4(content, schema: type[BaseModel], diagnostics: dict) -> BaseModel:

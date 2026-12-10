@@ -8,7 +8,11 @@ import app.models.research  # noqa: F401
 
 config = context.config
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # Migration tests run in-process.  Alembic's default disables existing
+    # application loggers, which made later opt-in sanitized diagnostics
+    # silently disappear.  Keep their handlers/propagation intact; this does
+    # not alter migration SQL or public error responses.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = Base.metadata
 

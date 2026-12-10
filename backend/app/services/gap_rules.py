@@ -121,6 +121,18 @@ def _profile_terms(profile: dict, topic: str) -> dict[str, set[str]]:
     # never guessed from a title or generic domain vocabulary.
     dataset = {term for term in comparison_terms(dataset_text, topic, generic_phrases=_STRUCTURED_GENERIC_PHRASES) if term.startswith("dataset:")}
     metrics = {term for term in comparison_terms(result_text + " " + dataset_text, topic, generic_phrases=_STRUCTURED_GENERIC_PHRASES) if term.startswith("metric:")}
+    # Deterministic comparison context is deliberately separate from findings:
+    # it is only supplied when a retained, page-linked source excerpt names a
+    # narrow comparison facet.  It cannot become a gap citation by itself.
+    context = profile.get("comparison_context") or ()
+    for item in context:
+        facet, term = item.get("facet"), item.get("term")
+        if not isinstance(term, str) or not term:
+            continue
+        if facet == "task": task.add("context:" + term)
+        elif facet == "method": method.add("context:" + term)
+        elif facet == "dataset": dataset.add("context:" + term)
+        elif facet == "metric": metrics.add("context:" + term)
     return {"task": task, "method": method, "dataset": dataset, "metric": metrics,
             "evaluation_detail": dataset | metrics}
 

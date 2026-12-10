@@ -1,0 +1,40 @@
+{
+  "version": "phase-5e-acceptance-v1",
+  "frozen_on": "2026-12-08",
+  "selection_evidence": {
+    "saved_job_audit": "data/reports/job_audit/job_audit.csv",
+    "repository_text_audit": "No exact topic match in current evaluation protocol documents or saved-job audit.",
+    "require_live_preflight_database_check": true,
+    "rule": "A topic is disqualified if an exact normalized topic or a documented prior development run is found before authorization."
+  },
+  "topics": [
+    {
+      "id": "A1",
+      "topic": "Wastewater surveillance for forecasting influenza hospital admissions",
+      "essential_concepts": ["wastewater surveillance", "influenza", "hospital admissions", "forecasting"],
+      "exclude": ["SARS-CoV-2-only surveillance", "generic wastewater pathogen detection without admissions forecasting", "non-influenza outbreak monitoring"],
+      "justification": "Public-health forecasting domain absent from the saved-job audit; allows an honest evidence-coverage abstention."
+    },
+    {
+      "id": "A2",
+      "topic": "Fairness and reliability of automated essay scoring for multilingual secondary-school students",
+      "essential_concepts": ["automated essay scoring", "fairness", "multilingual learners", "secondary-school students", "reliability"],
+      "exclude": ["generic educational chatbots", "monolingual university-only scoring", "essay generation without scoring evaluation"],
+      "justification": "Constrained education/NLP evaluation question distinct from prior RAG and chatbot jobs."
+    },
+    {
+      "id": "A3",
+      "topic": "Benchmarking code-generation models for secure Python programming tasks",
+      "essential_concepts": ["code generation models", "secure Python", "benchmark", "programming tasks"],
+      "exclude": ["general code-generation quality without security", "security analysis without generated code", "non-Python-only benchmarks"],
+      "justification": "A software-engineering benchmark topic outside the saved fake-news, RAG, federated-learning, and healthcare runs."
+    }
+  ],
+  "modes": {
+    "default_control": {"analysis_papers": 3, "gap_requests": 1, "cloud_requests": 8, "cloud_output_tokens": 4096},
+    "extended_analysis": {"analysis_papers": 5, "gap_requests": 3, "cloud_requests": 13, "cloud_output_tokens": 6656},
+    "stress_acceptance": {"analysis_papers": 8, "gap_requests": 5, "cloud_requests": 21, "cloud_output_tokens": 10752}
+  },
+  "no_silent_default_changes": true,
+  "no_live_execution_authorized_by_this_manifest": true
+}

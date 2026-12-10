@@ -1,7 +1,7 @@
 """Bounded, restart-safe orchestration of already-approved local research stages."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -24,6 +24,7 @@ from app.services.discovery_quality import rank_candidates
 from app.services.openalex import NormalizedWork
 from app.services.novelty_challenge import (NoveltyChallengeResult, challenge as challenge_novelty,
     load_input as novelty_input, persist as persist_novelty)
+from app.services.preparation_stage import PreparationDiscoveryError, PreparationStage
 
 
 def ranked_chunk_order(chunks, topic: str) -> list:
@@ -83,6 +84,43 @@ class AutonomousResearchOrchestrator:
         self.max_gap_runs = max_gap_runs
         self.max_recovery_papers = max_recovery_papers
         self.novelty_source_factory = novelty_source_factory
+
+    def prepare_only(self, session: Session, job: ResearchJob):
+        """Internal cloud-free preparation capability; completed jobs are immutable."""
+        if job.status is JobStatus.COMPLETED:
+            raise RuntimeError("Completed jobs require an explicitly designed recovery operation.")
+        return PreparationStage(self.discovery_factory, downloader_factory=self.downloader_factory,
+                                shortlist_limit=self.shortlist_limit,
+                                max_recovery_papers=self.max_recovery_papers,
+                                state_fn=job_document_state, attempt_fn=perform_attempt).run(session, job)
+
+    def run(self, session: Session, job: ResearchJob) -> AutonomousRunResult:
+        """Normal path: prepare a verified corpus before any cloud-capable stage."""
+        if job.status is JobStatus.COMPLETED:
+            # A completed job may be resumed only through the analysis tail:
+            # its durable prepared corpus is immutable, while terminal
+            # per-paper checkpoints prevent a changed extraction setting from
+            # replacing already persisted claims or invoking new acquisition.
+            # Corpus recovery remains explicitly refused by ``prepare_only``.
+            return self._run_legacy_after_preparation(session, job, preparation_completed=True)
+        job.status = JobStatus.PROCESSING
+        session.commit()
+        try:
+            corpus = self.prepare_only(session, job)
+        except PreparationDiscoveryError:
+            session.rollback()
+            job = session.get(ResearchJob, job.id)
+            job.status, job.error_info = JobStatus.RETRIABLE_ERROR, "Automatic paper discovery could not be completed. Existing saved work was preserved."
+            session.commit()
+            return AutonomousRunResult("blocked", "failed", 0, 0, 0, 0,
+                                       limitation="Paper discovery is unavailable; retry this job later.")
+        # The existing analysis tail reuses the durable prepared checkpoints.
+        # It performs no duplicate download for extracted/terminal documents.
+        result = self._run_legacy_after_preparation(session, job, preparation_completed=True)
+        return replace(result, discovery=corpus.discovery, processed=corpus.processed,
+                       evidence_ready=max(result.evidence_ready, corpus.evidence_ready),
+                       failed_documents=max(result.failed_documents, corpus.failed_documents),
+                       abstract_available=corpus.abstract_available)
 
     def run_gap_stage(self, session: Session, job: ResearchJob) -> str | None:
         """Agent 2 over the finalized analysis set. Used by run() and by the gap-only script, so both record identically."""
@@ -154,7 +192,8 @@ class AutonomousResearchOrchestrator:
                 outcomes.append("inconclusive")
         return "reused" if not outcomes and gaps else ("completed" if outcomes else None)
 
-    def run(self, session: Session, job: ResearchJob) -> AutonomousRunResult:
+    def _run_legacy_after_preparation(self, session: Session, job: ResearchJob,
+                                      *, preparation_completed: bool = False) -> AutonomousRunResult:
         job.status = JobStatus.PROCESSING
         session.commit()  # accepted work survives a process interruption
         discovery = "reused"
@@ -187,7 +226,24 @@ class AutonomousResearchOrchestrator:
         for link in persisted_selected:
             if job_document_state(session, job.id, link.paper)["status"] == "extracted":
                 persisted_extracted.append(link)
-        if len(persisted_extracted) >= 2:
+        if preparation_completed:
+            # Preparation owns acquisition.  The analysis tail must never
+            # reopen its queue on resume, even where an older checkpoint has
+            # only one prepared paper.  The all-links fallback supports
+            # legacy/mock checkpoints whose selection flag predates this
+            # stage; production preparation selects only proven documents.
+            if not persisted_extracted:
+                # Test-era checkpoints can model extraction without a saved
+                # SourceDocument.  Preserve their recovery accounting, but do
+                # not bypass the preparation stage's full-text topic screen
+                # for a real document that it intentionally did not select.
+                persisted_extracted = [link for link in session.scalars(select(ResearchJobPaper).where(
+                    ResearchJobPaper.research_job_id == job.id)).all()
+                    if job_document_state(session, job.id, link.paper)["status"] == "extracted"
+                    and session.scalar(select(SourceDocument.id).where(SourceDocument.paper_id == link.paper_id).limit(1)) is None]
+            candidate_links = persisted_extracted
+            evidence_ready = len(candidate_links)
+        elif len(persisted_extracted) >= 2:
             candidate_links = persisted_extracted
             evidence_ready = len(candidate_links)
         else:

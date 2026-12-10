@@ -7,11 +7,9 @@ import http.client
 import ipaddress
 import logging
 import os
-import re
 import socket
 from threading import Lock
 from time import monotonic
-from urllib.parse import urlparse
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, build_opener
 from uuid import uuid4
 
@@ -21,6 +19,7 @@ from sqlalchemy import select
 from app.models.research import SourceDocument
 from app.schemas.research import DocumentStatus
 from app.services.fulltext import DownloadError, ExtractionError, FullTextService, MAX_PDF_BYTES, PdfDownloader, SOURCE_DIR, UnsafeUrlError, classify_download_exception
+from app.services.source_resolution import adapter_label, resolve_paper_source, resolve_paper_sources, resolve_url
 
 MAX_PAGES = 300
 DOWNLOAD_DEADLINE_SECONDS = 45
@@ -43,64 +42,25 @@ def _log_development_acquisition_exception(error: Exception, *, paper_id: str) -
 
 
 def approved_pdf_url(url: str) -> bool:
-    try:
-        parsed = urlparse(url)
-        if (parsed.scheme != 'https' or parsed.port not in (None, 443) or parsed.username
-                or parsed.password or parsed.fragment or '%' in parsed.path or '\\' in parsed.path
-                or any(part in {'.', '..'} for part in parsed.path.split('/'))):
-            return False
-        host, path = parsed.hostname, parsed.path
-        return bool((host in {'arxiv.org', 'export.arxiv.org'} and path.startswith('/pdf/') and len(path) > 5)
-            or (host == 'pmc.ncbi.nlm.nih.gov' and re.fullmatch(r'/articles/PMC[0-9]+/pdf/[^/]+', path))
-            or (host == 'journals.plos.org' and re.fullmatch(r'/[^/]+/article/file', path)
-                and 'type=printable' in parsed.query.split('&')))
-    except (ValueError, TypeError):
-        return False
+    """Compatibility wrapper over the reviewed repository-adapter policy."""
+    return resolve_url(url).approved
 
 
 def source_url(paper):
-    candidates = []
-    for identifier in paper.external_identifiers:
-        if identifier.source_name == 'arxiv' and isinstance(identifier.source_metadata, dict):
-            candidates.append(identifier.source_metadata.get('pdf_url'))
-    if isinstance(paper.open_access_metadata, dict):
-        metadata = paper.open_access_metadata
-        # Explicit location-level OA status is required. Repository before publisher.
-        locations = metadata.get('pdf_locations')
-        if isinstance(locations, list):
-            for kind in ('repository', 'journal'):
-                for location in locations[:20]:
-                    if isinstance(location, dict) and location.get('is_oa') is True and location.get('source_type') == kind:
-                        candidates.append(location.get('pdf_url'))
-        # Existing arXiv URLs remain supported; other OA URLs require an explicit
-        # open status and must have the shape of an approved direct PDF endpoint.
-        oa_url = metadata.get('oa_url')
-        if isinstance(oa_url, str):
-            try:
-                if metadata.get('is_oa') is True or urlparse(oa_url).hostname in {'arxiv.org', 'export.arxiv.org'}:
-                    candidates.append(oa_url)
-            except ValueError:
-                pass
-    return next((u for u in candidates if isinstance(u, str) and approved_pdf_url(u)), None)
+    decision = resolve_paper_source(paper)
+    return decision.normalized_url if decision.approved else None
 
 
 def has_other_source(paper):
-    return bool((isinstance(paper.open_access_metadata, dict) and (paper.open_access_metadata.get('oa_url') or paper.open_access_metadata.get('pdf_locations') or paper.open_access_metadata.get('is_oa'))) or any(i.source_name == 'arxiv' and isinstance(i.source_metadata, dict) and i.source_metadata.get('pdf_url') for i in paper.external_identifiers))
+    return any(item.eligibility != 'no_oa_location' for item in resolve_paper_sources(paper))
 
 
 def has_recorded_source_url(paper):
-    metadata = paper.open_access_metadata if isinstance(paper.open_access_metadata, dict) else {}
-    if isinstance(metadata.get('oa_url'), str) and metadata['oa_url'].strip(): return True
-    locations = metadata.get('pdf_locations')
-    if isinstance(locations, list) and any(isinstance(item, dict) and isinstance(item.get('pdf_url'), str) and item['pdf_url'].strip() for item in locations[:20]): return True
-    return any(i.source_name == 'arxiv' and isinstance(i.source_metadata, dict) and isinstance(i.source_metadata.get('pdf_url'), str) and i.source_metadata['pdf_url'].strip() for i in paper.external_identifiers)
+    return any(item.eligibility != 'no_oa_location' for item in resolve_paper_sources(paper))
 
 
 def source_label(url):
-    host = urlparse(url).hostname if url else None
-    return {'arxiv.org': 'arXiv repository', 'export.arxiv.org': 'arXiv repository',
-            'pmc.ncbi.nlm.nih.gov': 'PubMed Central repository',
-            'journals.plos.org': 'PLOS publisher'}.get(host)
+    return adapter_label(resolve_url(url).adapter_id)
 
 
 def public_addresses(host, port):
@@ -215,12 +175,17 @@ def document_state(paper):
     for doc in docs:
         if doc.status in {DocumentStatus.EXTRACTION_FAILED, DocumentStatus.RETRIABLE_ERROR}:
             return {'status': 'failed', 'document_id': doc.id, 'chunk_count': 0, 'can_acquire': bool(source_url(paper)), 'can_extract': False, 'message': 'Document processing failed; retry if an eligible source is available.'}
-    url = source_url(paper)
+    resolution = resolve_paper_source(paper)
+    url = resolution.normalized_url if resolution.approved else None
     if url:
-        return {'status': 'available_for_acquisition', 'document_id': None, 'chunk_count': 0, 'can_acquire': True, 'can_extract': False, 'source': source_label(url), 'message': 'A supported PDF location is recorded; access and content have not been verified.'}
+        return {'status': 'available_for_acquisition', 'document_id': None, 'chunk_count': 0, 'can_acquire': True, 'can_extract': False,
+                'source': source_label(url), 'source_resolution': resolution.as_dict(),
+                'message': 'A supported PDF location is recorded; access and content have not been verified.'}
     if has_other_source(paper):
-        return {'status': 'unsupported', 'document_id': None, 'chunk_count': 0, 'can_acquire': False, 'can_extract': False, 'message': 'No supported direct PDF endpoint is recorded. An OA landing page alone is not a PDF.'}
-    return {'status': 'unavailable', 'document_id': None, 'chunk_count': 0, 'can_acquire': False, 'can_extract': False, 'message': 'No supported full-text PDF link is recorded.'}
+        return {'status': 'unsupported', 'document_id': None, 'chunk_count': 0, 'can_acquire': False, 'can_extract': False,
+                'source_resolution': resolution.as_dict(), 'message': resolution.reason}
+    return {'status': 'unavailable', 'document_id': None, 'chunk_count': 0, 'can_acquire': False, 'can_extract': False,
+            'source_resolution': resolution.as_dict(), 'message': 'No supported full-text PDF link is recorded.'}
 
 
 def acquire(session, paper, *, downloader=None):

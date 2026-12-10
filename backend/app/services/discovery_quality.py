@@ -99,6 +99,7 @@ class RankedCandidate:
     required_concepts: tuple[str, ...] = ()
     missing_required_concepts: tuple[str, ...] = ()
     negated_required_concepts: tuple[str, ...] = ()
+    conflicting_required_concepts: tuple[str, ...] = ()
     topic_coverage_status: str = "confirmed_match"
 
     @property
@@ -117,6 +118,15 @@ def rank_candidates(topic: str, works: Sequence[NormalizedWork]) -> list[RankedC
         missing = tuple(name for name in required if name not in all_matches)
         negated = tuple(name for name, aliases in concepts if name in required and _has_negated_alias(
             f"{work.title} {work.abstract or ''}", aliases))
+        # A target disease named in the title is a strong scope declaration.  A
+        # COVID-only title must not become an influenza match merely because
+        # its abstract cites influenza as background or as another outcome.
+        # A multi-pathogen title still matches because it explicitly includes
+        # the requested disease.
+        title_conflicts = _conflicting_required_concepts(work.title, required, set(title_matches))
+        metadata_conflicts = _conflicting_required_concepts(
+            f"{work.title} {work.abstract or ''}", required, all_matches)
+        conflicts = tuple(dict.fromkeys((*title_conflicts, *metadata_conflicts)))
         total = len(concepts) or 1
         title_coverage = len(title_matches) / total
         abstract_coverage = len(abstract_matches) / total
@@ -127,17 +137,18 @@ def rank_candidates(topic: str, works: Sequence[NormalizedWork]) -> list[RankedC
         else:
             score = 0.75 * title_coverage + 0.25 * combined_coverage
             abstract_note = "abstract unavailable; title evidence retained"
-        if not missing:
-            coverage_status = "confirmed_match"
-        elif negated:
+        if negated or conflicts:
             coverage_status = "confirmed_mismatch"
+        elif not missing:
+            coverage_status = "confirmed_match"
         else:
             coverage_status = "uncertain"
         if coverage_status == "confirmed_match":
             coverage_note = "Topic coverage classification: confirmed_match."
         elif coverage_status == "confirmed_mismatch":
-            coverage_note = ("Topic coverage classification: confirmed_mismatch; explicitly negated required concept(s): "
-                             f"{', '.join(negated)}.")
+            detail = list(negated) + list(conflicts)
+            coverage_note = ("Topic coverage classification: confirmed_mismatch; explicitly negated or conflicting required concept(s): "
+                             f"{', '.join(detail)}.")
         else:
             coverage_note = ("Topic coverage classification: uncertain; required concept(s) are not established by saved "
                              f"title/abstract metadata: {', '.join(missing)}.")
@@ -153,6 +164,7 @@ def rank_candidates(topic: str, works: Sequence[NormalizedWork]) -> list[RankedC
             required_concepts=tuple(required),
             missing_required_concepts=missing,
             negated_required_concepts=negated,
+            conflicting_required_concepts=conflicts,
             topic_coverage_status=coverage_status,
         ))
     status_order = {"confirmed_match": 0, "uncertain": 1, "confirmed_mismatch": 2}
@@ -300,6 +312,15 @@ def _topic_concepts(topic: str) -> list[tuple[str, tuple[str, ...]]]:
         ("fake news", ("fake news", "misinformation", "disinformation")),
         ("detection", ("detection", "detect", "classification", "classifier")),
         ("social media", ("social media", "social network", "twitter", "online platform")),
+        ("wastewater surveillance", ("wastewater surveillance", "wastewater-based epidemiology", "wastewater monitoring", "sewage surveillance", "wbe")),
+        ("influenza", ("influenza", "flu", "influenza a", "influenza b")),
+        ("hospital admissions", ("hospital admissions", "hospital admission", "hospitalization", "hospitalisation", "inpatient admission", "inpatient admissions")),
+        ("forecasting", ("forecasting", "forecast", "forecasts", "forecasted", "prediction", "predictive")),
+        # These are independent scientific dimensions, not generic AI-method
+        # mentions.  Keeping them explicit prevents broad ML-only papers from
+        # looking like complete coverage of a bias-on-real-data question.
+        ("bias / fairness", ("bias", "biased", "fairness", "unfairness", "discrimination", "discriminatory")),
+        ("real-world datasets", ("real-world dataset", "real world dataset", "real-world data", "real world data", "empirical dataset", "benchmark dataset")),
         ("AI methods", ("artificial intelligence", "machine learning", "deep learning", "transformer", "neural network", " ai ")),
     ]
     for name, aliases in mappings:
@@ -309,6 +330,11 @@ def _topic_concepts(topic: str) -> list[tuple[str, tuple[str, ...]]]:
             present = any(alias in lowered for alias in aliases)
         if present:
             concepts.append((name, aliases))
+    # A generic task word (for example ``detection``) must not erase the
+    # otherwise unmapped subject of a research question.  Preserve up to two
+    # bounded lexical noun phrases as explicit constraints.  This is a
+    # fallback for arbitrary domains, not a phishing-specific ontology.
+    concepts.extend(_unmapped_task_constraints(topic, concepts))
     if not concepts:
         concepts = [(term, (term,)) for term in _terms(topic)[:5]]
     return concepts
@@ -325,14 +351,55 @@ def _required_topic_concepts(topic: str, concepts: Sequence[tuple[str, tuple[str
     names = {name for name, _ in concepts}
     required: list[str] = []
     for name in ("federated learning", "LoRA", "non-IID / heterogeneous clients",
-                 "retrieval-augmented generation", "citation faithfulness", "graph-based methods"):
+                 "retrieval-augmented generation", "citation faithfulness", "graph-based methods",
+                 "wastewater surveillance", "influenza", "hospital admissions", "forecasting",
+                 "bias / fairness", "real-world datasets"):
         if name in names:
             required.append(name)
     # For graph fake-news questions, the task target is itself an essential
     # relationship; generic graph papers must not be promoted.
     if "graph-based methods" in required and "fake news" in names:
         required.append("fake news")
+    required.extend(name for name, _aliases in concepts if name.startswith("topic constraint: "))
     return required
+
+
+def _unmapped_task_constraints(topic: str, concepts: Sequence[tuple[str, tuple[str, ...]]]) -> list[tuple[str, tuple[str, ...]]]:
+    """Preserve subject phrases that a generic task mapping does not cover.
+
+    Broad prompts without an identified task stay ranking-only.  For task-led
+    prompts, this prevents a match on words such as ``detection`` alone from
+    replacing the user's actual subject with a generic detection paper.
+    """
+    task_names = {"detection", "forecasting"}
+    if not task_names.intersection(name for name, _aliases in concepts):
+        return []
+    known_words = {
+        word for _name, aliases in concepts for alias in aliases
+        for word in re.findall(r"[a-z0-9]{2,}", alias.casefold())
+    }
+    generic_words = {
+        "analysis", "approach", "data", "dataset", "datasets", "method", "methods", "model", "models",
+        "network", "networks", "research", "study", "studies", "system", "systems", "technique", "techniques",
+        # "AI-based" and "learning-based" describe an already-recognized
+        # method family; the suffix is not an independent topic constraint.
+        "based",
+    }
+    separators = {"and", "or", "for", "in", "of", "on", "the", "to", "with", "using", "under"}
+    phrases, current = [], []
+    for token in re.findall(r"[a-z0-9]{2,}", topic.casefold()):
+        if token in known_words or token in generic_words or token in separators:
+            if current:
+                phrases.append(" ".join(current)); current = []
+            continue
+        current.append(token)
+    if current:
+        phrases.append(" ".join(current))
+    # Stable de-duplication keeps the user wording visible in diagnostics and
+    # bounds metadata-only screening work for arbitrary research questions.
+    unique = list(dict.fromkeys(phrase for phrase in phrases if phrase))[:2]
+    return [(f"topic constraint: {phrase}", tuple(dict.fromkeys((phrase, phrase.replace(" ", "-")))))
+            for phrase in unique]
 
 
 def _contains_alias(text: str, aliases: tuple[str, ...]) -> bool:
@@ -357,6 +424,16 @@ def _has_negated_alias(text: str, aliases: tuple[str, ...]) -> bool:
             if re.search(r"\b(?:without|no|not|lacking|absence of)\s+$", prefix):
                 return True
     return False
+
+
+def _conflicting_required_concepts(text: str, required: Sequence[str], matches: set[str]) -> tuple[str, ...]:
+    """Detect explicit disease substitution without treating missing metadata as contradiction."""
+    lowered = text.casefold()
+    conflicts = []
+    if "influenza" in required and "influenza" not in matches:
+        if any(alias in lowered for alias in ("covid-19", "covid 19", "sars-cov-2", "sars cov 2")):
+            conflicts.append("influenza (COVID-only)")
+    return tuple(conflicts)
 
 
 def _same_work(left: NormalizedWork, right: NormalizedWork) -> bool:

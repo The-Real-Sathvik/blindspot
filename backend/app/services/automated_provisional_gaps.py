@@ -17,6 +17,7 @@ from app.schemas.research import AgentRole
 from app.services.cloud_inference import CloudConfigurationError, CloudInferenceError, CloudResponseError, cloud_request_size
 from app.services.model_runs import safe_hash
 from app.services.gap_rules import NOT_ANCHORED, anchors, structured_comparability, qualifies, type_is_reliable
+from app.services.claim_extraction_v3 import generate_evidence_spans
 from app.schemas.research import ModelRunStatus
 from datetime import datetime, timezone
 from app.services.finding_quality import classify_topic_relevance, evaluate as evaluate_finding_quality
@@ -74,6 +75,7 @@ def parse_gemini_gap_response(content, schema: type[BaseModel], diagnostics: dic
             supporting_evidence_ids=match.group("supporting").split(","),
             counterevidence_ids=[] if counterevidence == "NONE" else counterevidence.split(","),
         )
+        
     except ValueError:
         diagnostics["plain_text_contract"] = "invalid"
         raise CloudResponseError("invalid_plain_text_contract", diagnostics) from None
@@ -269,8 +271,31 @@ def _comparability_verdict(session: Session, job_id: str, packet: AutomatedPacke
     for item in packet.supporting + packet.counterevidence:
         if item["paper_id"] not in profiles:
             paper = session.get(Paper, item["paper_id"])
-            profiles[item["paper_id"]] = {"title": paper.title or "", "abstract": paper.abstract or "", "findings": []}
+            profiles[item["paper_id"]] = {"title": paper.title or "", "abstract": paper.abstract or "", "findings": [], "comparison_context": []}
         profiles[item["paper_id"]]["findings"].append(item)
+    # Agent 1 is intentionally sparse and its accepted claims are not a
+    # substitute for every comparison facet.  Recover only explicit,
+    # page-linked benchmark/evaluation context from the already verified
+    # corpus.  These entries gate comparability; they never become model
+    # evidence IDs or persisted gap references.
+    patterns = (
+        ("task", "secure_code_generation", re.compile(r"\bsecure (?:code )?generation\b", re.I)),
+        ("task", "secure_code_benchmark_evaluation", re.compile(r"\b(?:benchmark|evaluat\w*)\b(?=[^.]{0,180}\bsecure (?:code )?generation\b)|\bsecure (?:code )?generation\b(?=[^.]{0,180}\b(?:benchmark|evaluat\w*)\b)", re.I)),
+        ("metric", "security_evaluation", re.compile(r"\bsecurity\b(?=[^.]{0,180}\b(?:benchmark|evaluat\w*|scanner|test(?:ing)?|inspect\w*)\b)|\b(?:benchmark|evaluat\w*|scanner|test(?:ing)?|inspect\w*)\b(?=[^.]{0,180}\bsecurity\b)", re.I)),
+        ("metric", "functionality_evaluation", re.compile(r"\bfunctionality\b(?=[^.]{0,180}\b(?:benchmark|evaluat\w*|test(?:ing)?|validat\w*)\b)|\b(?:benchmark|evaluat\w*|test(?:ing)?|validat\w*)\b(?=[^.]{0,180}\bfunctionality\b)", re.I)),
+    )
+    for paper_id, profile in profiles.items():
+        chunks = session.scalars(select(EvidenceChunk).join(SourceDocument).where(SourceDocument.paper_id == paper_id).order_by(EvidenceChunk.page_number, EvidenceChunk.chunk_index)).all()
+        found = set()
+        for chunk in chunks:
+            for span in generate_evidence_spans(chunk):
+                for facet, term, pattern in patterns:
+                    if (facet, term) not in found and pattern.search(span.text):
+                        profile["comparison_context"].append({"facet": facet, "term": term,
+                            "chunk_id": chunk.id, "source_document_id": chunk.source_document_id,
+                            "page": span.page_number, "start_offset": span.start_offset,
+                            "end_offset": span.end_offset, "quotation": span.text})
+                        found.add((facet, term))
     return structured_comparability(profiles, job.topic if job else "")
 
 
@@ -427,6 +452,16 @@ def run_many(session: Session, *, job_id: str, allowed_chunk_ids: frozenset[str]
     packet = prepare_packet(session, job_id, allowed_chunk_ids=allowed_chunk_ids)
     groups = comparable_groups(session, job_id, packet, maximum=max_attempts)
     if not groups:
+        # ``comparable_groups`` deliberately filters out every non-comparable
+        # pair before a provider request.  Persist that terminal local gate so
+        # a completed job with otherwise eligible findings never looks as if
+        # Agent 2 simply was not run.  This consumes neither a cloud request
+        # nor a retry slot.
+        if packet.eligible and any(item["anchors"] for item in packet.supporting):
+            verdict = _comparability_verdict(session, job_id, packet)
+            if not verdict["passed"]:
+                _record_not_comparable(session, job_id, verdict)
+                return (), ("not_comparable",)
         return (), ("insufficient_evidence",)
     saved, outcomes, attempts = [], [], 0
     for group in groups:

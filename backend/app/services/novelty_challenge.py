@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
-from typing import Protocol
+from typing import Any, Protocol
 
 from sqlalchemy.orm import Session
 
@@ -21,6 +21,7 @@ MAX_QUERIES = 3
 MAX_RESULTS_PER_QUERY = 10
 MAX_SCREENED_CANDIDATES = 20
 VERSION = "novelty-challenge-v1"
+SCREENING_EVIDENCE_VERSION = "novelty-screening-evidence-v1"
 OUTCOMES = frozenset({"addressed", "partially_addressed", "no_clear_match", "inconclusive"})
 _STOP = frozenset("the a an and or of for in on to with from by this that these those study studies research gap limitation method methods approach approaches model models evaluation".split())
 _SOLUTION = re.compile(r"\b(?:address(?:es|ed|ing)?|mitigat(?:e|es|ed|ing)|overcom(?:e|es|ing)|improv(?:e|es|ed|ing)|"
@@ -69,6 +70,7 @@ class ScreenedCandidate:
     evidence_limitations: str
     outcome: str
     published_after_sources: bool | None
+    screening_evidence: dict[str, Any]
 
 
 @dataclass(frozen=True)
@@ -227,12 +229,14 @@ def persist(session: Session, gap_id: str, result: NoveltyChallengeResult) -> No
             publication_year=candidate.publication_year, source_url=candidate.source_url,
             matched_concepts=list(candidate.matched_concepts), evidence_kind=candidate.evidence_kind,
             screening_reason=candidate.reason, evidence_limitations=candidate.evidence_limitations,
+            screening_evidence=candidate.screening_evidence, screening_evidence_version=SCREENING_EVIDENCE_VERSION,
             outcome=candidate.outcome, published_after_sources=candidate.published_after_sources))
     return row
 
 
 def _screen(work: NormalizedWork, item: NoveltyChallengeInput) -> ScreenedCandidate:
-    abstract = (work.abstract or "").strip()
+    raw_abstract = work.abstract
+    abstract = (raw_abstract or "").strip()
     concepts = _concepts(f"{item.gap_statement} {item.topic}")
     text = f"{work.title} {abstract}".casefold()
     matched = tuple(concept for concept in concepts if _matches_concept(concept, text))
@@ -251,10 +255,16 @@ def _screen(work: NormalizedWork, item: NoveltyChallengeInput) -> ScreenedCandid
         outcome, reason = "inconclusive", "Concept overlap exists, but the abstract does not demonstrate a solution or experimental coverage."
     else:
         outcome, reason = "no_clear_match", "No essential gap concept is present in the available metadata."
+    abstract_state = ("missing" if raw_abstract is None else "empty" if not abstract else "complete_as_returned")
+    provenance = {"source": "arxiv" if work.openalex_id.startswith("arxiv:") else "openalex",
+                  "source_record_id": work.openalex_id, "landing_page_url": work.landing_page_url,
+                  "abstract_state": abstract_state, "abstract_text": raw_abstract,
+                  "abstract_truncated": None,
+                  "note": "The source adapter does not expose truncation metadata; null means unknown."}
     return ScreenedCandidate(work.title, work.doi, _arxiv_id(work), work.openalex_id, work.publication_year,
                              work.landing_page_url, matched, "abstract" if abstract else "metadata_only", reason,
                              "Abstract-level screening cannot establish full experimental scope." if abstract else "No abstract was available.",
-                             outcome, after)
+                             outcome, after, provenance)
 
 
 def _concepts(text: str) -> tuple[str, ...]:

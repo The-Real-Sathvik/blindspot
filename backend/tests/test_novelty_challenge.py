@@ -81,6 +81,18 @@ def test_missing_metadata_is_inconclusive_and_original_or_duplicate_records_are_
     assert result.candidates[-1].outcome == "inconclusive" and result.candidates[-1].evidence_kind == "metadata_only"
 
 
+def test_screening_preserves_exact_abstract_and_distinguishes_missing_from_empty():
+    complete = source("Complete", doi="10.1000/complete", abstract="Exact returned abstract.  Spacing is retained.")
+    missing = source("Missing", doi="10.1000/missing", abstract=None)
+    empty = source("Empty", doi="10.1000/empty", abstract="   ")
+    candidates = challenge(gap(), Search([complete, missing, empty])).candidates
+    assert candidates[0].screening_evidence["abstract_text"] == "Exact returned abstract.  Spacing is retained."
+    assert candidates[0].screening_evidence["abstract_state"] == "complete_as_returned"
+    assert candidates[1].screening_evidence["abstract_state"] == "missing"
+    assert candidates[2].screening_evidence["abstract_state"] == "empty"
+    assert all(candidate.screening_evidence["abstract_truncated"] is None for candidate in candidates)
+
+
 def test_queries_preserve_constraints_and_stay_bounded():
     queries = build_queries(gap())
     assert 1 <= len(queries) <= MAX_QUERIES
@@ -127,7 +139,24 @@ def test_persistence_is_idempotent_and_does_not_change_gap(session):
     first = persist(session, gap_row.id, result); session.commit()
     second = persist(session, gap_row.id, result)
     assert first.id == second.id and first.outcome == "addressed" and len(first.candidates) == 1
+    assert first.candidates[0].screening_evidence["abstract_text"].startswith("We address federated LoRA")
+    assert first.candidates[0].screening_evidence_version == "novelty-screening-evidence-v1"
     assert gap_row.statement == "Federated LoRA gap." and gap_row.rationale == "Saved rationale."
+
+
+def test_zero_candidate_completed_search_is_retained_and_resume_does_not_duplicate(session):
+    job = ResearchJob(topic="Federated LoRA")
+    run = ModelRun(research_job=job, agent_role=AgentRole.GAP_DETECTION, model_tag="test", model_config={},
+                   prompt_template_version="automated-provisional-gap-v2", status=ModelRunStatus.SUCCESS)
+    session.add_all([job, run]); session.flush()
+    gap_row = AutomatedProvisionalGap(research_job_id=job.id, model_run_id=run.id, identity_hash="z" * 64,
+                                      statement="Federated LoRA gap.", rationale="Saved rationale.", uncertainty="Saved uncertainty.")
+    session.add(gap_row); session.commit()
+    result = challenge(gap(), Search())
+    first = persist(session, gap_row.id, result); session.commit()
+    second = persist(session, gap_row.id, result)
+    assert first.id == second.id and first.search_status == "completed" and first.outcome == "no_clear_match"
+    assert first.candidates == [] and first.queries
 
 
 def test_novelty_migration_preserves_existing_gap_rows(tmp_path):
@@ -139,10 +168,12 @@ def test_novelty_migration_preserves_existing_gap_rows(tmp_path):
     engine = create_engine("sqlite:///" + path.as_posix())
     with engine.begin() as connection:
         connection.execute(text("INSERT INTO research_jobs (id, topic, status) VALUES ('saved', 'existing', 'PENDING')"))
-    command.upgrade(config, "20261207_0016")
+    command.upgrade(config, "20261208_0017")
     assert {"novelty_challenges", "novelty_challenge_candidates"}.issubset(inspect(engine).get_table_names())
     with engine.connect() as connection:
         assert connection.scalar(text("SELECT topic FROM research_jobs WHERE id='saved'")) == "existing"
+        columns = {item["name"] for item in inspect(engine).get_columns("novelty_challenge_candidates")}
+        assert {"screening_evidence", "screening_evidence_version"}.issubset(columns)
     command.downgrade(config, "20261126_0015")
     assert "novelty_challenges" not in inspect(engine).get_table_names()
     engine.dispose()

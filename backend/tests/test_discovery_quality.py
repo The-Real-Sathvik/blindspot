@@ -77,6 +77,34 @@ def test_required_concepts_cover_rag_citations_and_graph_fake_news() -> None:
     assert graph[1].missing_required_concepts == ("fake news",)
 
 
+def test_influenza_admission_topic_rejects_covid_only_but_keeps_synonymous_full_coverage():
+    topic = "Wastewater surveillance for forecasting influenza hospital admissions"
+    covid_only = work("W-covid", "Wastewater surveillance forecasts COVID-19 hospital admissions",
+                      "We forecast SARS-CoV-2 admissions from wastewater monitoring.")
+    influenza_synonym = work("W-flu", "Sewage monitoring predicts flu hospitalisation",
+                             "Wastewater-based epidemiology forecasts influenza inpatient admissions.")
+    missing_outcome = work("W-no-admission", "Influenza wastewater monitoring", "We detect flu RNA in sewage samples.")
+    ranked = rank_candidates(topic, [covid_only, influenza_synonym, missing_outcome])
+    by_id = {item.work.openalex_id: item for item in ranked}
+    assert by_id["W-flu"].topic_coverage_status == "confirmed_match"
+    assert by_id["W-covid"].topic_coverage_status == "confirmed_mismatch"
+    assert by_id["W-covid"].conflicting_required_concepts == ("influenza (COVID-only)",)
+    assert by_id["W-no-admission"].topic_coverage_status == "uncertain"
+    assert "hospital admissions" in by_id["W-no-admission"].missing_required_concepts
+
+
+def test_generic_detection_does_not_discard_unmapped_topic_subject_constraints() -> None:
+    topic = "Phishing and social engineering detection"
+    relevant = work("W-phishing", "Phishing and social-engineering detection", "We evaluate social engineering phishing messages.")
+    generic = work("W-generic", "Generic anomaly detection", "A detector benchmark for operational telemetry.")
+    ranked = {item.work.openalex_id: item for item in rank_candidates(topic, [relevant, generic])}
+    assert ranked["W-phishing"].topic_coverage_status == "confirmed_match"
+    assert ranked["W-generic"].topic_coverage_status == "uncertain"
+    assert ranked["W-generic"].missing_required_concepts == (
+        "topic constraint: phishing", "topic constraint: social engineering",
+    )
+
+
 def test_broad_topic_stays_ranked_without_false_coverage_gate() -> None:
     ranked = rank_candidates("AI applications in education", [
         work("W-education", "AI applications in education", "An educational AI study."),
@@ -84,6 +112,17 @@ def test_broad_topic_stays_ranked_without_false_coverage_gate() -> None:
     ])
     assert ranked[0].work.openalex_id == "W-education"
     assert not ranked[0].required_concepts and ranked[0].has_required_topic_coverage
+
+
+def test_bias_topic_preserves_bias_and_real_world_dataset_scope() -> None:
+    topic = "Bias in machine learning models trained on real world datasets"
+    direct = work("W-direct", "Bias mitigation for machine learning on real-world datasets",
+                  "An empirical fairness study using benchmark datasets.")
+    ml_only = work("W-ml", "Machine learning model selection", "A general machine learning study.")
+    ranked = {item.work.openalex_id: item for item in rank_candidates(topic, [direct, ml_only])}
+    assert ranked["W-direct"].topic_coverage_status == "confirmed_match"
+    assert ranked["W-ml"].topic_coverage_status == "uncertain"
+    assert set(ranked["W-ml"].missing_required_concepts) >= {"bias / fairness", "real-world datasets"}
 
 
 def test_incomplete_metadata_is_an_explicit_bounded_second_screening_candidate(session) -> None:
@@ -112,6 +151,22 @@ def test_explicitly_negated_lora_is_confirmed_mismatch_and_not_shortlisted(sessi
     link = session.scalar(select(ResearchJobPaper).where(ResearchJobPaper.research_job_id == job.id))
     assert link is not None and link.included is False
     assert "confirmed_mismatch" in (link.decision_reason or "")
+
+
+def test_disease_substitution_in_title_overrides_incidental_target_mentions() -> None:
+    topic = "Wastewater surveillance for forecasting influenza hospital admissions"
+    covid_only_title = work(
+        "W-covid", "COVID-19 hospital admissions and wastewater data in Canada",
+        "The introduction notes influenza surveillance, but this study evaluates SARS-CoV-2 wastewater signals.",
+    )
+    multi_pathogen = work(
+        "W-multi", "Wastewater forecasts of influenza and COVID-19 hospital admissions",
+        "We forecast influenza inpatient admissions using wastewater surveillance.",
+    )
+    ranked = {candidate.work.openalex_id: candidate for candidate in rank_candidates(topic, [covid_only_title, multi_pathogen])}
+    assert ranked["W-covid"].topic_coverage_status == "confirmed_mismatch"
+    assert ranked["W-covid"].conflicting_required_concepts == ("influenza (COVID-only)",)
+    assert ranked["W-multi"].topic_coverage_status == "confirmed_match"
 
 
 def test_unrelated_metadata_is_not_promoted_into_uncertain_screening(session) -> None:

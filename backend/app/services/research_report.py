@@ -605,6 +605,8 @@ def _research_blocks(data: dict, session: Session) -> list:
                    f"Full texts were verified. {_cap(_count(eligible, 'candidate had', 'candidates had'))} a permitted full-text route, "
                    f"{_count(prepared, 'was', 'were')} prepared with page-linked passages, and {_count(funnel['finalized_for_analysis'], 'was', 'were')} "
                    "finalized for analysis.",
+                   f"Source preparation recorded {_count(funnel.get('attempted_downloads', 0), 'download attempt', 'download attempts')} and "
+                   f"{_count(funnel.get('remaining_unattempted_eligible', 0), 'policy-approved candidate', 'policy-approved candidates')} not attempted.",
                    f"Evidence passages were extracted: {_count(workflow['evidence_chunk_count'], 'page-linked passage', 'page-linked passages')} "
                    "from the finalized papers.",
                    f"Findings were checked against the cited text. {valid} of {links_total} cited quotations matched the source text exactly; "
@@ -733,8 +735,13 @@ def _limitations_blocks(data: dict, session: Session) -> list:
     blocks += [L.Heading("Source material available"),
                L.Metrics([(funnel["discovered"], "Candidates discovered"), (funnel["eligible_for_full_text"], "Permitted full-text route"),
                           (funnel["successfully_prepared"], "Prepared with passages"), (funnel["finalized_for_analysis"], "Finalized")]),
+               L.Meta(f"Recorded download attempts: {funnel.get('attempted_downloads', 0)}. "
+                      f"Policy-approved candidates left unattempted: {funnel.get('remaining_unattempted_eligible', 0)}."),
                L.Para(f"{_cap(_count(abstracts, 'candidate has a saved abstract', 'candidates have saved abstracts'))}. Abstracts are "
                       "preliminary metadata without page citations and were not analyzed.")]
+    if funnel.get("rejection_reasons"):
+        blocks.append(L.Meta("Recorded exclusion categories: " + "; ".join(
+            f"{count} {reason.replace('_', ' ')}" for reason, count in funnel["rejection_reasons"].items()) + "."))
     if links:
         rows = []
         for link in links:

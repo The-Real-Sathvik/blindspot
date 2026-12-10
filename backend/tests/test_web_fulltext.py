@@ -316,6 +316,38 @@ def test_oa_resolution_requires_explicit_trusted_pdf_and_prioritizes_repository(
         with pytest.raises(UnsafeUrlError): RestrictedRedirect().redirect_request(None, None, 302, '', {}, url)
 
 
+def test_medrxiv_explicit_oa_repository_pdf_is_allowed_but_landing_pages_are_not():
+    from app.services.web_fulltext import source_label, source_url
+    pdf = 'https://www.medrxiv.org/content/medrxiv/early/2025/10/30/2025.10.28.25338991.full.pdf'
+    paper = Paper(title='OA preprint', authors=[], open_access_metadata={'pdf_locations': [
+        {'is_oa': True, 'source_type': 'repository', 'pdf_url': pdf},
+    ]})
+    assert approved_pdf_url(pdf)
+    assert source_url(paper) == pdf
+    assert source_label(pdf) == 'medRxiv repository'
+    for url in [
+        'https://www.medrxiv.org/content/medrxiv/early/2025/10/30/2025.10.28.25338991',
+        'https://www.medrxiv.org/content/medrxiv/early/2025/10/30/unsafe.pdf',
+        'https://medrxiv.org.evil.test/content/medrxiv/early/2025/10/30/2025.10.28.25338991.full.pdf',
+    ]:
+        assert not approved_pdf_url(url)
+
+
+def test_canonical_pmc_and_zenodo_repository_routes_are_allowed_without_broadening_hosts():
+    from app.services.web_fulltext import source_label
+    pmc = 'https://pmc.ncbi.nlm.nih.gov/articles/PMC7581503/pdf/'
+    zenodo = 'https://zenodo.org/records/20080496/files/Article_012_Phishing%20Countermeasures.pdf'
+    assert approved_pdf_url(pmc) and source_label(pmc) == 'PubMed Central repository'
+    assert approved_pdf_url(zenodo) and source_label(zenodo) == 'Zenodo repository'
+    for url in [
+        'https://zenodo.org/records/20080496/files/../private.pdf',
+        'https://zenodo.org/records/20080496/files/unsafe%2fpath.pdf',
+        'https://zenodo.org.evil.test/records/20080496/files/paper.pdf',
+        'https://pmc.ncbi.nlm.nih.gov/articles/PMC7581503/',
+    ]:
+        assert not approved_pdf_url(url)
+
+
 def test_dns_rejects_private_or_mixed_addresses(monkeypatch):
     from app.services.web_fulltext import public_addresses
     monkeypatch.setattr('socket.getaddrinfo', lambda *a, **k: [(2, 1, 6, '', ('8.8.8.8', 443)), (2, 1, 6, '', ('127.0.0.1', 443))])
